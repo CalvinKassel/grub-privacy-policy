@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Miami Nights</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #0d0221;
+    overflow: hidden;
+    touch-action: manipulation;
+    -webkit-user-select: none; user-select: none;
+  }
+  body {
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    font-family: monospace;
+  }
+  #game {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    background: #0d0221;
+  }
+  #hint {
+    color: #7b6ba8; font-size: 12px; letter-spacing: 1px;
+    margin-top: 10px; text-align: center;
+  }
+  #hint b { color: #ff2975; }
+</style>
+</head>
+<body>
+<canvas id="game" width="320" height="180"></canvas>
+<div id="hint"><b>SPACE</b> / <b>TAP</b> to jump (double-jump!) &nbsp;·&nbsp; <b>M</b> to mute</div>
+<script>
+(function () {
+  'use strict';
+
+  var W = 320, H = 180;
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  // ---------- integer scaling ----------
+  function resize() {
+    var availW = window.innerWidth, availH = window.innerHeight - 30;
+    var scale = Math.min(availW / W, availH / H);
+    if (scale >= 1) scale = Math.floor(scale);
+    canvas.style.width = (W * scale) + 'px';
+    canvas.style.height = (H * scale) + 'px';
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- palette ----------
+  var PAL = {
+    K: '#0a0014', // outline
+    P: '#ff2975', // hot pink
+    D: '#b81b5c', // pink shade
+    C: '#29ffe3', // cyan
+    B: '#9ff3ff', // pale cyan (glass)
+    W: '#ffffff',
+    T: '#1b1b29', // tire
+    G: '#5a5a75', // gray
+    Y: '#ffd319', // yellow
+    O: '#ff8c1a', // orange
+    U: '#8c1eff', // purple
+    S: '#2b0a4d'  // silhouette
+  };
+
+  // ---------- sprites ----------
+  var CAR = [
+    '..........KKKKKKK.........',
+    '........KKBBBBBBBKK.......',
+    '.......KBBKBBBBBKBBK......',
+    '..KKKKKPPPPPPPPPPPPPKKKK..',
+    '.KPPPPPPPPPPPPPPPPPPPPPPY.',
+    'KRPPPPPPDDDDDDDDDDPPPPPPY.',
+    'KKDDDDDDDDDDDDDDDDDDDDDKK.',
+    '.KKTTKKKDDDDDDDDDDKKTTKK..',
+    '..KTTTTK..........KTTTTK..',
+    '..KTGGTK..........KTGGTK..',
+    '...KTTK............KTTK...',
+    '..........................'
+  ];
+  var CAR_PAL = { K: PAL.K, P: PAL.P, D: PAL.D, B: PAL.B, T: PAL.T, G: PAL.G, Y: PAL.Y, R: '#ff5050', W: PAL.W };
+
+  var TAPE = [
+    'KKKKKKKKKK',
+    'KPPPPPPPPK',
+    'KPKWWWWKPK',
+    'KPKWKKWKPK',
+    'KPPPPPPPPK',
+    'KCKKKKKKCK',
+    'KKKKKKKKKK'
+  ];
+  var TAPE_PAL = { K: PAL.K, P: PAL.P, W: PAL.W, C: PAL.C };
+
+  var BARRIER = [
+    '..KK........KK..',
+    '.KWWKKKKKKKKPPK.',
+    'KWWPPWWPPWWPPPPK',
+    'KWPPWWPPWWPPWWPK',
+    '.KKKKKKKKKKKKKK.',
+    '...KK......KK...',
+    '...KK......KK...',
+    '...KK......KK...',
+    '..KKKK....KKKK..'
+  ];
+  var BARRIER_PAL = { K: PAL.K, W: PAL.W, P: PAL.P };
+
+  var CRATES = [
+    '....KKKKKKKK....',
+    '....KUUUUUUK....',
+    '....KUCCCCUK....',
+    '....KUUUUUUK....',
+    'KKKKKKKKKKKKKKKK',
+    'KUUUUUUKKUUUUUUK',
+    'KUCCCCUKKUCCCCUK',
+    'KUUUUUUKKUUUUUUK',
+    'KUUUUUUKKUUUUUUK',
+    'KKKKKKKKKKKKKKKK',
+    'KUUUUUUKKUUUUUUK',
+    'KUCCCCUKKUCCCCUK',
+    'KUUUUUUKKUUUUUUK',
+    'KUUUUUUKKUUUUUUK',
+    'KKKKKKKKKKKKKKKK'
+  ];
+  var CRATES_PAL = { K: PAL.K, U: PAL.U, C: PAL.C };
+
+  function drawSprite(art, pal, x, y) {
+    x = Math.round(x); y = Math.round(y);
+    for (var j = 0; j < art.length; j++) {
+      var row = art[j];
+      for (var i = 0; i < row.length; i++) {
+        var ch = row.charAt(i);
+        if (ch === '.') continue;
+        ctx.fillStyle = pal[ch] || '#f0f';
+        ctx.fillRect(x + i, y + j, 1, 1);
+      }
+    }
+  }
+
+  // ---------- seeded random (for the fixed skyline) ----------
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  var HORIZON = 110, ROAD_TOP = 150, GROUND = 162; // GROUND = y of sprite bottoms on the road
+
+  // stars
+  var stars = [];
+  (function () {
+    var r = mulberry32(7);
+    for (var i = 0; i < 60; i++) {
+      stars.push({ x: Math.floor(r() * W), y: Math.floor(r() * (HORIZON - 30)), tw: r() * 6.28 });
+    }
+  })();
+
+  // skyline: two layers of buildings with lit windows
+  function makeSkyline(seed, minH, maxH, minW, maxW) {
+    var r = mulberry32(seed), b = [], x = 0;
+    while (x < W + 40) {
+      var bw = minW + Math.floor(r() * (maxW - minW));
+      var bh = minH + Math.floor(r() * (maxH - minH));
+      var wins = [];
+      for (var wy = 4; wy < bh - 3; wy += 5) {
+        for (var wx = 2; wx < bw - 2; wx += 4) {
+          if (r() < 0.35) wins.push([wx, wy]);
+        }
+      }
+      b.push({ x: x, w: bw, h: bh, wins: wins });
+      x += bw + 1 + Math.floor(r() * 6);
+    }
+    return b;
+  }
+  var skylineFar = makeSkyline(11, 14, 42, 10, 22);
+  var skylineNear = makeSkyline(23, 8, 26, 12, 26);
+
+  // palms (mid layer)
+  var palms = [];
+  (function () {
+    var r = mulberry32(42);
+    for (var i = 0; i < 6; i++) {
+      palms.push({ x: i * 70 + Math.floor(r() * 40), h: 22 + Math.floor(r() * 10) });
+    }
+  })();
+
+  function drawPalm(x, baseY, h) {
+    x = Math.round(x);
+    ctx.fillStyle = PAL.S;
+    // curved trunk
+    for (var j = 0; j < h; j++) {
+      var lean = Math.round((j / h) * (j / h) * 4);
+      ctx.fillRect(x + lean, baseY - j, 2, 1);
+    }
+    var tx = x + 4, ty = baseY - h;
+    // fronds
+    var fronds = [[-1, 0], [1, 0], [-1, -1], [1, -1], [0, -1]];
+    for (var f = 0; f < fronds.length; f++) {
+      var dx = fronds[f][0], dy = fronds[f][1];
+      for (var s = 1; s <= 7; s++) {
+        var fy = ty + dy * Math.floor(s / 2) + Math.floor(s * s / 14);
+        ctx.fillRect(tx + dx * s, fy, 2, 1);
+      }
+    }
+  }
+
+  // ---------- audio ----------
+  var AC = null, muted = false, nextBassTime = 0, bassStep = 0;
+  var BASS = [55, 55, 65.4, 55, 82.4, 55, 49, 65.4]; // A1 A1 C2 A1 E2 A1 G1 C2
+  function initAudio() {
+    if (!AC) {
+      try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; }
+    }
+    if (AC && AC.state === 'suspended') AC.resume();
+    if (AC) nextBassTime = Math.max(nextBassTime, AC.currentTime + 0.05);
+  }
+  function tone(freq, dur, type, vol, slideTo, when) {
+    if (!AC || muted) return;
+    var t0 = when || AC.currentTime;
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t0);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    o.connect(g); g.connect(AC.destination);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function sfxJump()   { tone(200, 0.15, 'square', 0.06, 520); }
+  function sfxPickup() { tone(880, 0.07, 'square', 0.05); tone(1318, 0.12, 'square', 0.05, null, AC ? AC.currentTime + 0.07 : 0); }
+  function sfxCrash()  { tone(300, 0.5, 'sawtooth', 0.12, 40); tone(160, 0.6, 'square', 0.08, 30); }
+  function scheduleBass() {
+    if (!AC || muted || state !== 'play') return;
+    while (nextBassTime < AC.currentTime + 0.15) {
+      tone(BASS[bassStep % 8], 0.18, 'triangle', 0.09, null, nextBassTime);
+      if (bassStep % 2 === 0) tone(4000, 0.03, 'square', 0.012, null, nextBassTime); // hat tick
+      bassStep++;
+      nextBassTime += 0.21;
+    }
+  }
+
+  // ---------- game state ----------
+  var state = 'title'; // title | play | dead
+  var frame = 0, distance = 0, speed = 1.6, pickups = 0, score = 0, deadTimer = 0;
+  var hiScore = 0;
+  try { hiScore = parseInt(localStorage.getItem('miamiNightsHi') || '0', 10) || 0; } catch (e) {}
+
+  var player = { x: 40, y: GROUND, vy: 0, w: 26, h: 12, grounded: true, jumps: 0 };
+  var obstacles = [], tapes = [], particles = [];
+  var spawnTimer = 90, tapeTimer = 160;
+
+  function reset() {
+    frame = 0; distance = 0; speed = 1.6; pickups = 0; score = 0; deadTimer = 0;
+    player.y = GROUND; player.vy = 0; player.grounded = true; player.jumps = 0;
+    obstacles = []; tapes = []; particles = [];
+    spawnTimer = 90; tapeTimer = 160;
+    bassStep = 0;
+    if (AC) nextBassTime = AC.currentTime + 0.05;
+  }
+
+  function jump() {
+    if (player.grounded) {
+      player.vy = -5.2; player.grounded = false; player.jumps = 1; sfxJump();
+    } else if (player.jumps === 1) {
+      player.vy = -4.6; player.jumps = 2; sfxJump();
+    }
+  }
+
+  function explode(x, y) {
+    var cols = [PAL.P, PAL.C, PAL.Y, PAL.W, PAL.O];
+    for (var i = 0; i < 40; i++) {
+      particles.push({
+        x: x + Math.random() * 20, y: y - Math.random() * 10,
+        vx: (Math.random() - 0.3) * 3, vy: -Math.random() * 3.5,
+        life: 30 + Math.random() * 30,
+        c: cols[Math.floor(Math.random() * cols.length)]
+      });
+    }
+  }
+
+  function action() {
+    initAudio();
+    if (state === 'title') { reset(); state = 'play'; }
+    else if (state === 'play') { jump(); }
+    else if (state === 'dead' && deadTimer > 30) { reset(); state = 'play'; }
+  }
+
+  // ---------- input ----------
+  window.addEventListener('keydown', function (e) {
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+      e.preventDefault(); action();
+    } else if (e.code === 'KeyM') {
+      muted = !muted;
+    }
+  });
+  canvas.addEventListener('pointerdown', function (e) { e.preventDefault(); action(); });
+
+  document.addEventListener('visibilitychange', function () { lastT = null; });
+
+  // ---------- update ----------
+  function spawnObstacle() {
+    if (Math.random() < 0.35 && distance > 600) {
+      obstacles.push({ x: W + 10, w: 16, h: 15, art: CRATES, pal: CRATES_PAL });
+    } else {
+      obstacles.push({ x: W + 10, w: 16, h: 9, art: BARRIER, pal: BARRIER_PAL });
+    }
+    spawnTimer = Math.floor((60 + Math.random() * 80) * (1.6 / speed)) + 24;
+  }
+  function spawnTapes() {
+    var n = 3 + Math.floor(Math.random() * 3);
+    var high = Math.random() < 0.45;
+    for (var i = 0; i < n; i++) {
+      var arc = high ? Math.round(Math.sin((i / (n - 1)) * Math.PI) * 10) : 0;
+      tapes.push({ x: W + 10 + i * 14, y: GROUND - (high ? 34 : 16) - arc, taken: false });
+    }
+    tapeTimer = 140 + Math.floor(Math.random() * 200);
+  }
+
+  function update() {
+    frame++;
+    scheduleBass();
+
+    if (state !== 'play') {
+      if (state === 'dead') {
+        deadTimer++;
+        for (var p = particles.length - 1; p >= 0; p--) {
+          var pt = particles[p];
+          pt.x += pt.vx; pt.y += pt.vy; pt.vy += 0.12; pt.life--;
+          if (pt.life <= 0) particles.splice(p, 1);
+        }
+      }
+      return;
+    }
+
+    distance += speed;
+    speed = Math.min(4.0, 1.6 + distance * 0.00028);
+    score = Math.floor(distance / 4) + pickups * 100;
+
+    // player physics
+    if (!player.grounded) {
+      player.vy += 0.32;
+      player.y += player.vy;
+      if (player.y >= GROUND) { player.y = GROUND; player.vy = 0; player.grounded = true; player.jumps = 0; }
+    }
+
+    // spawns
+    if (--spawnTimer <= 0) spawnObstacle();
+    if (--tapeTimer <= 0) spawnTapes();
+
+    // move obstacles
+    for (var i = obstacles.length - 1; i >= 0; i--) {
+      var o = obstacles[i];
+      o.x -= speed;
+      if (o.x + o.w < -10) { obstacles.splice(i, 1); continue; }
+      // AABB with forgiveness
+      var pl = player.x + 4, pr = player.x + player.w - 4;
+      var pt2 = player.y - player.h + 3, pb = player.y - 1;
+      var ol = o.x + 2, or_ = o.x + o.w - 2, ot = GROUND - o.h + 1, ob = GROUND;
+      if (pr > ol && pl < or_ && pb > ot && pt2 < ob) {
+        state = 'dead'; deadTimer = 0;
+        explode(player.x, player.y - 6);
+        sfxCrash();
+        if (score > hiScore) {
+          hiScore = score;
+          try { localStorage.setItem('miamiNightsHi', String(hiScore)); } catch (e) {}
+        }
+        return;
+      }
+    }
+
+    // move tapes
+    for (var t = tapes.length - 1; t >= 0; t--) {
+      var tp = tapes[t];
+      tp.x -= speed;
+      if (tp.x < -12) { tapes.splice(t, 1); continue; }
+      if (!tp.taken &&
+          player.x + player.w - 4 > tp.x && player.x + 4 < tp.x + 10 &&
+          player.y - 1 > tp.y && player.y - player.h + 2 < tp.y + 7) {
+        tp.taken = true;
+        pickups++;
+        sfxPickup();
+        particles.push({ x: tp.x + 5, y: tp.y + 3, vx: 0, vy: -0.8, life: 20, c: PAL.C });
+        tapes.splice(t, 1);
+      }
+    }
+
+    // particles
+    for (var q = particles.length - 1; q >= 0; q--) {
+      var pq = particles[q];
+      pq.x += pq.vx; pq.y += pq.vy; pq.vy += 0.05; pq.life--;
+      if (pq.life <= 0) particles.splice(q, 1);
+    }
+  }
+
+  // ---------- draw ----------
+  function drawSky() {
+    var bands = ['#0d0221', '#150430', '#1d0640', '#2a0a52', '#3b0f63', '#521372', '#6d1a7c', '#8c2075'];
+    var bandH = Math.ceil(HORIZON / bands.length);
+    for (var i = 0; i < bands.length; i++) {
+      ctx.fillStyle = bands[i];
+      ctx.fillRect(0, i * bandH, W, bandH);
+    }
+    // stars
+    for (var s = 0; s < stars.length; s++) {
+      var st = stars[s];
+      var tw = Math.sin(frame * 0.05 + st.tw);
+      if (tw > -0.6) {
+        ctx.fillStyle = tw > 0.7 ? '#ffffff' : '#7b6ba8';
+        ctx.fillRect(st.x, st.y, 1, 1);
+      }
+    }
+    // slotted synthwave sun
+    var cx = 240, cy = HORIZON, r = 38;
+    for (var y = -r; y < 0; y++) {
+      var sy = cy + y;
+      if (sy < 0) continue;
+      // horizontal slot gaps, widening toward the horizon
+      var slot = -y; // distance above horizon
+      if (slot < 26 && (sy % Math.max(2, Math.floor(slot / 3) + 2)) === 0) continue;
+      var half = Math.floor(Math.sqrt(r * r - y * y));
+      var f = (-y) / r; // 1 at top, 0 at horizon
+      ctx.fillStyle = f > 0.66 ? '#ffd319' : (f > 0.33 ? '#ff8c1a' : '#ff2975');
+      ctx.fillRect(cx - half, sy, half * 2, 1);
+    }
+  }
+
+  function drawSkyline() {
+    var off1 = Math.floor(distance * 0.08) % (W + 40);
+    var off2 = Math.floor(distance * 0.18) % (W + 40);
+    var i, b, wv, k;
+    for (k = -1; k <= 0; k++) {
+      for (i = 0; i < skylineFar.length; i++) {
+        b = skylineFar[i];
+        var bx = b.x - off1 + k * (W + 40);
+        if (bx > W || bx + b.w < 0) continue;
+        ctx.fillStyle = '#3b1157';
+        ctx.fillRect(Math.round(bx), HORIZON - b.h, b.w, b.h);
+        ctx.fillStyle = '#ffd319';
+        for (wv = 0; wv < b.wins.length; wv++) {
+          if ((wv + i) % 3 === 0) continue;
+          ctx.fillRect(Math.round(bx) + b.wins[wv][0], HORIZON - b.h + b.wins[wv][1], 1, 2);
+        }
+      }
+    }
+    for (k = -1; k <= 0; k++) {
+      for (i = 0; i < skylineNear.length; i++) {
+        b = skylineNear[i];
+        var bx2 = b.x - off2 + k * (W + 40);
+        if (bx2 > W || bx2 + b.w < 0) continue;
+        ctx.fillStyle = '#22093f';
+        ctx.fillRect(Math.round(bx2), HORIZON - b.h, b.w, b.h);
+        ctx.fillStyle = '#29ffe3';
+        for (wv = 0; wv < b.wins.length; wv++) {
+          if ((wv + i) % 4 !== 0) continue;
+          ctx.fillRect(Math.round(bx2) + b.wins[wv][0], HORIZON - b.h + b.wins[wv][1], 1, 2);
+        }
+      }
+    }
+  }
+
+  function drawOcean() {
+    // water band between horizon and road
+    ctx.fillStyle = '#160736';
+    ctx.fillRect(0, HORIZON, W, ROAD_TOP - HORIZON);
+    // sun reflection shimmer
+    for (var y = HORIZON + 2; y < ROAD_TOP; y += 3) {
+      var wob = Math.sin(y * 1.7 + frame * 0.06) * (y - HORIZON) * 0.35;
+      var wdt = 10 + (y - HORIZON) * 1.1;
+      ctx.fillStyle = (y % 6 < 3) ? '#ff2975' : '#ff8c1a';
+      ctx.fillRect(Math.round(240 - wdt / 2 + wob), y, Math.round(wdt), 1);
+    }
+    // horizon line
+    ctx.fillStyle = PAL.C;
+    ctx.fillRect(0, HORIZON, W, 1);
+  }
+
+  function drawRoad() {
+    ctx.fillStyle = '#12042a';
+    ctx.fillRect(0, ROAD_TOP, W, H - ROAD_TOP);
+    // neon road edge
+    ctx.fillStyle = PAL.P;
+    ctx.fillRect(0, ROAD_TOP, W, 1);
+    ctx.fillStyle = '#5c1247';
+    ctx.fillRect(0, ROAD_TOP + 1, W, 1);
+    // scrolling lane dashes
+    var dashOff = Math.floor(distance) % 24;
+    ctx.fillStyle = PAL.C;
+    for (var x = -dashOff; x < W; x += 24) {
+      ctx.fillRect(x, 168, 12, 1);
+    }
+    // grid lines fading down
+    ctx.fillStyle = '#2a0a52';
+    for (var gy = ROAD_TOP + 6; gy < H; gy += 7) {
+      ctx.fillRect(0, gy, W, 1);
+    }
+  }
+
+  function drawPalms() {
+    var off = Math.floor(distance * 0.45) % 420;
+    for (var k = -1; k <= 0; k++) {
+      for (var i = 0; i < palms.length; i++) {
+        var pm = palms[i];
+        var px = pm.x - off + k * 420;
+        if (px < -20 || px > W + 10) continue;
+        drawPalm(px, ROAD_TOP, pm.h);
+      }
+    }
+  }
+
+  function drawPlayer() {
+    var bob = (player.grounded && state === 'play') ? (Math.floor(frame / 6) % 2) : 0;
+    if (state !== 'dead') drawSprite(CAR, CAR_PAL, player.x, player.y - 12 + bob);
+    // headlight beam
+    if (state === 'play') {
+      var by = Math.round(player.y - 7 + bob);
+      ctx.fillStyle = 'rgba(255, 240, 150, 0.55)';
+      ctx.fillRect(player.x + 26, by, 7, 2);
+      ctx.fillStyle = 'rgba(255, 240, 150, 0.22)';
+      ctx.fillRect(player.x + 33, by, 8, 2);
+    }
+  }
+
+  function drawHud() {
+    ctx.fillStyle = PAL.W;
+    ctx.font = '8px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE ' + score, 6, 12);
+    ctx.fillStyle = PAL.C;
+    ctx.fillText('HI ' + Math.max(hiScore, score), 6, 22);
+    if (muted) {
+      ctx.fillStyle = PAL.P;
+      ctx.textAlign = 'right';
+      ctx.fillText('MUTED', W - 6, 12);
+    }
+  }
+
+  function drawTitle() {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 22px monospace';
+    ctx.fillStyle = PAL.C;
+    ctx.fillText('MIAMI NIGHTS', W / 2 + 2, 62);
+    ctx.fillStyle = PAL.P;
+    ctx.fillText('MIAMI NIGHTS', W / 2, 60);
+    ctx.font = '8px monospace';
+    ctx.fillStyle = PAL.Y;
+    ctx.fillText('A  P I X E L  D R I V E', W / 2, 76);
+    if (Math.floor(frame / 30) % 2 === 0) {
+      ctx.fillStyle = PAL.W;
+      ctx.fillText('PRESS SPACE / TAP TO START', W / 2, 100);
+    }
+    if (hiScore > 0) {
+      ctx.fillStyle = PAL.C;
+      ctx.fillText('HI SCORE ' + hiScore, W / 2, 118);
+    }
+  }
+
+  function drawDead() {
+    ctx.fillStyle = 'rgba(13, 2, 33, 0.55)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillStyle = PAL.Y;
+    ctx.fillText('W R E C K E D', W / 2 + 1, 71);
+    ctx.fillStyle = PAL.P;
+    ctx.fillText('W R E C K E D', W / 2, 70);
+    ctx.font = '8px monospace';
+    ctx.fillStyle = PAL.W;
+    ctx.fillText('SCORE ' + score, W / 2, 90);
+    ctx.fillStyle = PAL.C;
+    ctx.fillText('HI SCORE ' + hiScore, W / 2, 102);
+    if (deadTimer > 30 && Math.floor(frame / 30) % 2 === 0) {
+      ctx.fillStyle = PAL.W;
+      ctx.fillText('SPACE / TAP TO RETRY', W / 2, 124);
+    }
+  }
+
+  function draw() {
+    drawSky();
+    drawSkyline();
+    drawOcean();
+    drawPalms();
+    drawRoad();
+
+    var i;
+    for (i = 0; i < obstacles.length; i++) {
+      var o = obstacles[i];
+      drawSprite(o.art, o.pal, o.x, GROUND - o.art.length);
+    }
+    for (i = 0; i < tapes.length; i++) {
+      var tp = tapes[i];
+      var hover = Math.round(Math.sin(frame * 0.12 + tp.x * 0.3));
+      drawSprite(TAPE, TAPE_PAL, tp.x, tp.y + hover);
+    }
+
+    drawPlayer();
+
+    for (i = 0; i < particles.length; i++) {
+      var pt = particles[i];
+      ctx.fillStyle = pt.c;
+      ctx.fillRect(Math.round(pt.x), Math.round(pt.y), 1, 1);
+    }
+
+    if (state === 'title') drawTitle();
+    else if (state === 'dead') drawDead();
+    if (state !== 'title') drawHud();
+  }
+
+  // ---------- main loop (fixed 60fps step) ----------
+  var lastT = null, acc = 0, STEP = 1000 / 60;
+  function loop(t) {
+    if (lastT === null) lastT = t;
+    var dt = Math.min(100, t - lastT);
+    lastT = t;
+    acc += dt;
+    while (acc >= STEP) { update(); acc -= STEP; }
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
