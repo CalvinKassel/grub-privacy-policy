@@ -31,7 +31,7 @@
 </head>
 <body>
 <canvas id="game" width="320" height="180"></canvas>
-<div id="hint"><b>&#8592;&#8594;&#8593;&#8595;</b>/WASD walk &nbsp;·&nbsp; <b>E</b> talk / enter / use &nbsp;·&nbsp; <b>ESC</b> back &nbsp;·&nbsp; <b>M</b> mute &nbsp;·&nbsp; tapping works too</div>
+<div id="hint"><b>&#8592;&#8594;&#8593;&#8595;</b>/WASD walk &nbsp;·&nbsp; <b>E</b> talk / enter / use &nbsp;·&nbsp; <b>P</b> phone &nbsp;·&nbsp; <b>ESC</b> back &nbsp;·&nbsp; <b>M</b> mute &nbsp;·&nbsp; tapping works too</div>
 <script>
 (function () {
   'use strict';
@@ -358,6 +358,7 @@
     skin: SKINS[0], hairCol: HAIRCOLS[0], hair: 'spikes',
     smoothies: 0,
     rel: {}, steadyWith: null,
+    rumors: [], feed: [], pendingDate: null,
     hiRunner: 0,
     flags: {}
   };
@@ -389,7 +390,9 @@
   function showToast(t) { toast = { t: t, life: 150 }; }
   function rel(id) {
     if (!G.rel[id]) G.rel[id] = { v: 0, steady: false, cool: {}, li: 0 };
-    return G.rel[id];
+    var r = G.rel[id];
+    if (!r.known) r.known = [];
+    return r;
   }
   function relTier(id) {
     var r = rel(id);
@@ -407,6 +410,139 @@
     if (after > before) { G.rep += (after - before); }
   }
 
+  // ---------- the strip talks: witnesses, rumors, and the Chirp feed ----------
+  function nowMin() { return G.day * 1440 + G.minF; }
+  function post(who, text) {
+    G.feed.push({ who: who, text: text, day: G.day, t: clockStr() });
+    if (G.feed.length > 12) G.feed.shift();
+  }
+  function witness(kind, withId) {
+    var scene = G.mode === 'room' || G.mode === 'dance' || G.mode === 'date' ? ROOM : 'world';
+    var kb = {}, any = false;
+    var ids = npcsIn(scene);
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      if (id === withId) continue;
+      if (scene === 'world') {
+        var dxs = isoX(player.x, player.y) - isoX(npcState[id].x, npcState[id].y);
+        if (Math.abs(dxs) > 130) continue; // too far to see
+      }
+      kb[id] = 1; any = true;
+    }
+    if (!any && kind !== 'steady' && kind !== 'breakup') return; // no witnesses, no rumor
+    var r = { k: kind, w: withId, kb: kb, pr: {}, posted: false, day: G.day };
+    G.rumors.push(r);
+    if (G.rumors.length > 20) G.rumors.shift();
+    if (kind === 'steady' || kind === 'breakup') { r.posted = true; postRumor(r); }
+  }
+  function postRumor(r) {
+    var W2 = NPCS[r.w].name;
+    var knowers = Object.keys(r.kb);
+    var who = knowers.length ? NPCS[knowers[Math.floor(Math.random() * knowers.length)]].name : 'STRIP WATCH';
+    var texts = {
+      flirt: 'Spotted: YOU + ' + W2 + ' getting flirty on the strip',
+      dance: 'YOU and ' + W2 + ' TORE UP the Flamingo floor',
+      date: 'Date night alert: YOU x ' + W2,
+      steady: 'IT\'S OFFICIAL: YOU + ' + W2 + ' <3',
+      breakup: W2 + ' is single again. Drama on the strip.'
+    };
+    post(who, texts[r.k] || 'Something happened. Probably.');
+  }
+  var lastSpread = 0, lastAmbient = 0;
+  function spreadRumors() {
+    // every ~30 game-min NPCs sharing a scene swap what they know; some of it leaks to Chirp
+    if (nowMin() - lastSpread < 30) return;
+    lastSpread = nowMin();
+    var scenes = {};
+    for (var id in NPCS) {
+      var sc = npcState[id].scene;
+      if (!sc) continue;
+      (scenes[sc] = scenes[sc] || []).push(id);
+    }
+    for (var s in scenes) {
+      var group = scenes[s];
+      if (group.length < 2) continue;
+      for (var ri = 0; ri < G.rumors.length; ri++) {
+        var r = G.rumors[ri];
+        var oneKnows = group.some(function (g) { return r.kb[g]; });
+        if (oneKnows) group.forEach(function (g) { if (g !== r.w) r.kb[g] = 1; });
+      }
+    }
+    for (var rj = 0; rj < G.rumors.length; rj++) {
+      var r2 = G.rumors[rj];
+      if (!r2.posted && Object.keys(r2.kb).length >= 1 && Math.random() < 0.35) {
+        r2.posted = true; postRumor(r2);
+      }
+    }
+    // ambient strip chatter every ~6h
+    if (nowMin() - lastAmbient > 360) {
+      lastAmbient = nowMin();
+      var amb = [
+        ['DJ NEON', 'Tonight\'s set is ILLEGAL. Come get arrested.'],
+        ['LUNA', 'New drop at Star Boutique. Your closet is crying.'],
+        ['MARCO', 'Pie of the day: yes.'],
+        ['KAI', 'Waves: mid. Vibes: immaculate.'],
+        ['SOFIA', 'Ran the strip twice. Your move.'],
+        ['RICO', 'Lost a wheel bearing. Found myself.']
+      ];
+      var pk = amb[Math.floor(Math.random() * amb.length)];
+      post(pk[0], pk[1]);
+    }
+  }
+  // returns a dialog interception if this NPC has heard something about you
+  function heardSomething(id) {
+    for (var i = 0; i < G.rumors.length; i++) {
+      var r = G.rumors[i];
+      if (!r.kb[id] || r.pr[id] || r.w === id) continue;
+      r.pr[id] = 1;
+      var W2 = NPCS[r.w].name, me = NPCS[id], meta = NPC_META[id];
+      var jealousKind = r.k === 'flirt' || r.k === 'date' || r.k === 'dance' || r.k === 'steady';
+      if (G.steadyWith === id && (r.k === 'flirt' || r.k === 'date')) {
+        // caught cheating: it's over
+        rel(id).v = Math.max(0, rel(id).v - 25);
+        rel(id).steady = false; G.steadyWith = null; G.rep = Math.max(0, G.rep - 3);
+        witness('breakup', id);
+        npcSay(id, ['You and ' + W2 + '. Everyone saw it.', 'We\'re done. Enjoy the strip.'], 0);
+        return true;
+      }
+      if (jealousKind && rel(id).v >= 60) {
+        npcSay(id, ['So... you and ' + W2 + '?', 'That\'s what we\'re doing? Noted.'], -8);
+        return true;
+      }
+      if (meta.seed.crush === r.w && r.k === 'flirt') {
+        npcSay(id, [W2 + '? Really?', '...I liked them first. Whatever.'], -5);
+        return true;
+      }
+      if (meta.seed.ex === r.w && jealousKind) {
+        npcSay(id, ['Heard about you and ' + W2 + '.', 'Good luck. They never text back.'], 0);
+        return true;
+      }
+      if (rel(id).v >= 20 && jealousKind && Math.random() < 0.5) {
+        npcSay(id, ['Heard about you and ' + W2 + '. 👀', 'The strip talks, baby.'], 0);
+        return true;
+      }
+      // not interesting to them; swallowed silently
+    }
+    return false;
+  }
+  // likes discovery: chatting sometimes reveals what they love
+  function maybeLearn(id) {
+    var r = rel(id), meta = NPC_META[id];
+    var keys = ['topic', 'food', 'vibe'].filter(function (k) { return r.known.indexOf(k) < 0; });
+    if (!keys.length || Math.random() > 0.45) return null;
+    var k = keys[Math.floor(Math.random() * keys.length)];
+    r.known.push(k);
+    var v = meta.likes[k];
+    return 'You learned: ' + NPCS[id].name + ' is into ' + (k === 'vibe' ? (v === 'hype' ? 'BIG ENERGY' : 'CHILL NIGHTS') : v) + '!';
+  }
+  // date scheduling
+  var VENUES = { diner: 'OCEAN DINER', beach: 'THE BEACH', club: 'CLUB FLAMINGO' };
+  var VENUE_COST = { diner: 15, beach: 0, club: 10 };
+  function scheduleDate(id, venue) {
+    G.pendingDate = { npc: id, venue: venue, until: nowMin() + 240, warned: false };
+    save();
+  }
+
   // ---------- save / load ----------
   function save() {
     try {
@@ -416,6 +552,7 @@
         outfit: G.outfit, outfits: G.outfits, smoothies: G.smoothies,
         skin: G.skin, hairCol: G.hairCol, hair: G.hair,
         rel: G.rel, steadyWith: G.steadyWith,
+        rumors: G.rumors.slice(-20), feed: G.feed.slice(-12), pendingDate: G.pendingDate,
         hiRunner: G.hiRunner, flags: G.flags,
         px: Math.round(player.x * 10) / 10, py: Math.round(player.y * 10) / 10
       }));
@@ -432,6 +569,7 @@
       G.smoothies = s.smoothies || 0;
       G.skin = s.skin || SKINS[0]; G.hairCol = s.hairCol || HAIRCOLS[0]; G.hair = s.hair || 'spikes';
       G.rel = s.rel || {}; G.steadyWith = s.steadyWith || null;
+      G.rumors = s.rumors || []; G.feed = s.feed || []; G.pendingDate = s.pendingDate || null;
       G.hiRunner = Math.max(G.hiRunner, s.hiRunner || 0); G.flags = s.flags || {};
       player.x = s.px == null ? 6 : s.px; player.y = s.py == null ? 3.7 : s.py;
       return true;
@@ -585,6 +723,19 @@
       flirtNo: ['Off-beat, friend. Way off-beat.', 'The bass dropped. So did that line.']
     }
   };
+  // personality layer: what each of them loves, where they love to be,
+  // their Spark bio, and how they already relate to EACH OTHER
+  var TOPICS = ['MUSIC', 'BOOKS', 'SPORTS', 'FASHION', 'OCEAN', 'FOOD'];
+  var FOODS = ['BURGER', 'FRIES', 'SHAKE'];
+  var NPC_META = {
+    rico:   { likes: { topic: 'SPORTS',  food: 'BURGER', vibe: 'hype' },  fav: 'club',  bio: 'Wheels > wings. Catch me if you can.',            seed: { crush: 'bianca' } },
+    sofia:  { likes: { topic: 'SPORTS',  food: 'SHAKE',  vibe: 'hype' },  fav: 'club',  bio: 'Sunrise 10k, sunset 10k. Keep up.',               seed: { ex: 'kai' } },
+    kai:    { likes: { topic: 'OCEAN',   food: 'FRIES',  vibe: 'chill' }, fav: 'beach', bio: 'My board is named Brenda. We are very happy.',    seed: { ex: 'sofia' } },
+    bianca: { likes: { topic: 'BOOKS',   food: 'SHAKE',  vibe: 'chill' }, fav: 'beach', bio: 'Reading until the ocean does something better.',  seed: { friend: 'luna' } },
+    marco:  { likes: { topic: 'FOOD',    food: 'BURGER', vibe: 'chill' }, fav: 'diner', bio: 'Butter is a love language.',                      seed: {} },
+    luna:   { likes: { topic: 'FASHION', food: 'SHAKE',  vibe: 'hype' },  fav: 'club',  bio: 'If it does not glow, it goes.',                   seed: { friend: 'dj' } },
+    dj:     { likes: { topic: 'MUSIC',   food: 'FRIES',  vibe: 'hype' },  fav: 'club',  bio: '1986 called. I let it ring. Then I sampled it.',  seed: { friend: 'luna' } }
+  };
   var npcState = {};
   (function () {
     for (var id in NPCS) npcState[id] = { x: 0, y: 150, vx: 0.4, pause: 0, scene: null };
@@ -594,6 +745,12 @@
     var h = hour();
     for (var id in NPCS) {
       var def = NPCS[id], st = npcState[id], loc = def.where(h);
+      // a planned date pulls them to the venue, whatever their schedule says
+      if (G.pendingDate && G.pendingDate.npc === id) {
+        var pv = G.pendingDate.venue;
+        loc = pv === 'beach' ? { scene: 'world', x: TOWEL_SPOT.c + 1.2, y: TOWEL_SPOT.r - 0.4 }
+          : (pv === 'diner' ? { scene: 'diner', x: 190, y: 140 } : { scene: 'club', x: 140, y: 148 });
+      }
       if (!loc) { st.scene = null; continue; }
       if (st.scene !== loc.scene) {
         st.scene = loc.scene;
@@ -637,13 +794,22 @@
   }
   function talkTo(id) {
     var def = NPCS[id], r = rel(id), t = relTier(id);
+    // a planned date at this venue starts now
+    if (G.pendingDate && G.pendingDate.npc === id) {
+      var v = G.pendingDate.venue;
+      var here = (v === 'beach' && G.mode === 'world') || (v !== 'beach' && ROOM === v);
+      if (here) { startDate(id, v); return; }
+    }
+    // they may have heard something about you first
+    if (heardSomething(id)) return;
     var items = [];
     items.push({ label: 'CHAT', right: '+', fn: function () {
       menu = null;
       if (!coolFor(id, 'chat')) { npcSay(id, ['Give me a minute to miss you first!'], 0); return; }
       var pool = def.lines[relTier(id)];
       var line = pool[r.li % pool.length]; r.li++;
-      npcSay(id, [line], 3);
+      var learned = maybeLearn(id);
+      npcSay(id, learned ? [line, learned] : [line], 3);
     } });
     items.push({ label: 'COMPLIMENT', right: '++', fn: function () {
       menu = null;
@@ -657,9 +823,26 @@
       if (relTier(id) < 1) { npcSay(id, ['We literally just met. Bold. And no.'], -2); return; }
       if (G.hygiene < 35) { npcSay(id, [def.flirtNo[1] || 'Not while you smell like low tide.'], -3); return; }
       var p = 0.35 + coolStat() * 0.09 + rel(id).v * 0.004;
-      if (Math.random() < p) npcSay(id, [def.flirtYes[r.li % def.flirtYes.length]], 7);
+      if (Math.random() < p) { witness('flirt', id); npcSay(id, [def.flirtYes[r.li % def.flirtYes.length]], 7); }
       else npcSay(id, [def.flirtNo[r.li % def.flirtNo.length]], -3);
     } });
+    if (r.v >= 25) {
+      items.push({ label: 'ASK ON A DATE', right: '->', fn: function () {
+        var vs = [];
+        ['diner', 'beach', 'club'].forEach(function (venue) {
+          var favNote = NPC_META[id].fav === venue ? ' *' : '';
+          vs.push({ label: VENUES[venue] + favNote, right: '$' + VENUE_COST[venue], fn: function () {
+            menu = null;
+            if (G.cash < VENUE_COST[venue]) { showToast('Not enough cash for that date!'); sfx.err(); return; }
+            scheduleDate(id, venue);
+            npcSay(id, [NPC_META[id].fav === venue ? VENUES[venue] + '?! My FAVORITE. Meet me there!' : 'Okay, yes! Meet me at ' + VENUES[venue] + '.',
+              venue === 'club' ? '(After 8PM, obviously.)' : '(Don\'t keep me waiting too long!)'], 2);
+          } });
+        });
+        vs.push({ label: 'NEVER MIND', right: '', fn: function () { menu = null; } });
+        menu = { title: 'DATE WHERE?', items: vs, idx: 0 };
+      } });
+    }
     if (G.smoothies > 0) {
       items.push({ label: 'GIFT SMOOTHIE', right: 'x' + G.smoothies, fn: function () {
         menu = null; G.smoothies--;
@@ -674,7 +857,7 @@
         startDance(id);
       } });
     }
-    if (r.v >= 80 && !r.steady) {
+    if ((r.v >= 80 || (r.v >= 70 && r.dated)) && !r.steady) {
       items.push({ label: 'ASK TO GO STEADY', right: '<3', fn: function () {
         menu = null;
         if (G.steadyWith && G.steadyWith !== id) {
@@ -682,6 +865,7 @@
           return;
         }
         r.steady = true; G.steadyWith = id; G.rep += 5;
+        witness('steady', id);
         npcSay(id, ['...Yes. Obviously yes!', 'The whole strip is going to hear about this.'], 10);
       } });
     }
@@ -1002,6 +1186,7 @@
     if (partner) {
       var d = s >= 9 ? 10 : (s >= 4 ? 5 : 1);
       bumpRel(partner, d);
+      if (s >= 4) witness('dance', partner);
       sayLines(NPCS[partner].name, [
         s >= 9 ? 'THAT was a dance. My heart, honestly.' : 'Fun! Wobbly, but fun!',
         '+' + repGain + ' REP, $' + s + ' tips, and they loved it.'
@@ -1086,6 +1271,298 @@
     }
     ctx.fillStyle = 'rgba(8,1,22,0.85)'; ctx.fillRect(0, 164, W, 16);
     txt('ARROWS (or tap quadrants: L/R low, up high)', W / 2, 174, '#9a8ac0', 'center');
+  }
+
+  // ---------- date scenes: three rounds of knowing them ----------
+  var dateS = null;
+  function startDate(id, venue) {
+    menu = null; dlg = null;
+    G.cash -= VENUE_COST[venue];
+    G.pendingDate = null;
+    dateS = { npc: id, venue: venue, round: 0, score: 0, sel: 0, opts: [], q: '', right: '', flash: 0, flashTxt: '', doneT: 0 };
+    if (NPC_META[id].fav === venue) { dateS.score = 1; dateS.flash = 110; dateS.flashTxt = NPCS[id].name + ' LOVES this spot! +1'; }
+    buildDateRound();
+    G.mode = 'date';
+    sfx.ding(); save();
+  }
+  function buildDateRound() {
+    var meta = NPC_META[dateS.npc];
+    dateS.sel = 0;
+    if (dateS.round === 0) {
+      dateS.q = 'What do you talk about?';
+      var others = TOPICS.filter(function (t) { return t !== meta.likes.topic; });
+      var opts = [meta.likes.topic, others[0], others[2], others[4]];
+      opts.sort(function () { return Math.random() - 0.5; });
+      dateS.opts = opts; dateS.right = meta.likes.topic; dateS.key = 'topic';
+    } else if (dateS.round === 1) {
+      dateS.q = 'You\'re ordering for them:';
+      dateS.opts = FOODS.slice();
+      dateS.right = meta.likes.food; dateS.key = 'food';
+    } else {
+      dateS.q = 'Closing move:';
+      dateS.opts = ['KEEP IT CHILL', 'TURN IT UP'];
+      dateS.right = meta.likes.vibe === 'chill' ? 'KEEP IT CHILL' : 'TURN IT UP';
+      dateS.key = 'vibe';
+    }
+  }
+  function pickDateOpt(i) {
+    var r = rel(dateS.npc);
+    var correct = dateS.opts[i] === dateS.right;
+    if (r.known.indexOf(dateS.key) < 0) r.known.push(dateS.key); // either way, now you know
+    if (correct) { dateS.score++; dateS.flash = 70; dateS.flashTxt = 'They light up!'; sfx.hit(); }
+    else { dateS.flash = 70; dateS.flashTxt = '...crickets.'; sfx.miss(); }
+    dateS.round++;
+    if (dateS.round > 2) dateS.doneT = 80;
+    else buildDateRound();
+  }
+  function finishDate() {
+    var id = dateS.npc, s = dateS.score, venue = dateS.venue;
+    var delta = [-4, 4, 9, 15, 18][Math.min(4, s)];
+    bumpRel(id, delta);
+    rel(id).dated = true;
+    witness('date', id);
+    G.minF += 90; G.energy = Math.max(0, G.energy - 10);
+    G.mode = venue === 'beach' ? 'world' : 'room';
+    dateS = null;
+    var lines = s >= 3 ? ['Best. Date. On the strip.', 'Text me. Like, immediately.'] :
+      (s >= 2 ? ['That was really nice.', 'We should do this again sometime.'] :
+        (s >= 1 ? ['Well... the ' + (venue === 'beach' ? 'sunset' : 'food') + ' was nice.', 'See you around, I guess.'] :
+          ['You don\'t know me at all, huh.', 'I\'m calling it a night.']));
+    npcSay(id, lines, delta);
+    save();
+  }
+  function updateDate() {
+    if (dateS.flash > 0) dateS.flash--;
+    if (dateS.doneT > 0) { if (--dateS.doneT === 0) finishDate(); return; }
+    if (wasPressed(['ArrowUp', 'KeyW'])) { dateS.sel = (dateS.sel + dateS.opts.length - 1) % dateS.opts.length; sfx.blip(); }
+    if (wasPressed(['ArrowDown', 'KeyS'])) { dateS.sel = (dateS.sel + 1) % dateS.opts.length; sfx.blip(); }
+    if (actionPressed()) pickDateOpt(dateS.sel);
+    for (var t = 0; t < taps.length; t++) {
+      for (var i = 0; i < dateS.opts.length; i++) {
+        if (Math.abs(taps[t].y - (96 + i * 13)) < 6) {
+          if (dateS.sel === i) pickDateOpt(i); else { dateS.sel = i; sfx.blip(); }
+        }
+      }
+    }
+    taps.length = 0;
+  }
+  function drawDate() {
+    var ph = phase();
+    if (dateS.venue === 'beach') {
+      drawBackdrop(ph, 200, true);
+      drawGroundBands(PHASES[ph], 60, 130);
+    } else if (dateS.venue === 'diner') { drawRoomShell(ROOMS.diner); drawDinerProps(); }
+    else { drawRoomShell(ROOMS.club); drawClubProps(); }
+    ctx.fillStyle = 'rgba(8,1,22,0.62)'; ctx.fillRect(0, 0, W, H);
+    var def = NPCS[dateS.npc];
+    txt('DATE at ' + VENUES[dateS.venue], W / 2, 20, PAL.P, 'center', 'bold 10px monospace');
+    // hearts for score
+    for (var h = 0; h < 4; h++) {
+      txt('<3', 130 + h * 18, 34, h < dateS.score ? '#ff7f9e' : '#3b2a52', 'left', 'bold 8px monospace');
+    }
+    // the two of you
+    drawPerson(HUM_IDLE, playerPal(), 116, 68, false, G.hair, hairColor());
+    drawPerson(HUM_IDLE, pal4(def.hair, def.skin, def.top, def.legs), 204, 68, true, def.hairArt, def.hair);
+    if (dateS.doneT > 0) {
+      txt(dateS.flashTxt, W / 2, 100, PAL.Y, 'center', 'bold 10px monospace');
+    } else {
+      txt(dateS.q, W / 2, 84, PAL.W, 'center');
+      for (var i = 0; i < dateS.opts.length; i++) {
+        var sel = i === dateS.sel;
+        txt((sel ? '> ' : '  ') + dateS.opts[i], W / 2, 96 + i * 13, sel ? PAL.C : '#b89ad0', 'center', sel ? 'bold 8px monospace' : '8px monospace');
+      }
+    }
+    if (dateS.flash > 0 && dateS.doneT === 0) {
+      txt(dateS.flashTxt, W / 2, 160, dateS.flashTxt.indexOf('light') >= 0 || dateS.flashTxt.indexOf('LOVES') >= 0 ? PAL.Y : '#9a8ac0', 'center', 'bold 8px monospace');
+    }
+  }
+
+  // ---------- the phone: contacts, texts, Spark, Chirp ----------
+  var phone = null;
+  function openPhone() { phone = { app: 'home', sel: 0, cIdx: 0, spIdx: 0, reply: null, feedOff: 0, thread: null }; sfx.blip(); }
+  function metContacts() {
+    return Object.keys(NPCS).filter(function (id) { return G.rel[id] && (G.rel[id].v > 0 || G.rel[id].matched); });
+  }
+  function textable(id) { return relTier(id) >= 1 || rel(id).matched; }
+  var PHONE_APPS = ['CONTACTS', 'TEXTS', 'SPARK', 'CHIRP', 'CLOSE'];
+  function updatePhone() {
+    if (wasPressed(['KeyP'])) { phone = null; return; } // P toggles the phone shut from anywhere
+    var up = wasPressed(['ArrowUp', 'KeyW']), dn = wasPressed(['ArrowDown', 'KeyS']);
+    var lt = wasPressed(['ArrowLeft', 'KeyA']), rt = wasPressed(['ArrowRight', 'KeyD']);
+    var ok = actionPressed(), esc = wasPressed(['Escape']);
+    // taps: inside phone rows select/confirm; outside closes
+    for (var t = 0; t < taps.length; t++) {
+      var tp = taps[t];
+      if (tp.x < 100 || tp.x > 220) { phone = null; taps.length = 0; return; }
+      var row = Math.floor((tp.y - 40) / 13);
+      if (phone.app === 'spark') { if (tp.x < 160) lt = true; else rt = true; }
+      else if (row >= 0) {
+        if (phone.sel === row) ok = true; else { phone.sel = row; sfx.blip(); }
+      }
+    }
+    taps.length = 0;
+    if (phone.reply) { if (ok || esc) phone.reply = null; return; }
+    if (phone.app === 'home') {
+      if (up) phone.sel = (phone.sel + PHONE_APPS.length - 1) % PHONE_APPS.length;
+      if (dn) phone.sel = (phone.sel + 1) % PHONE_APPS.length;
+      if (esc) { phone = null; return; }
+      if (ok) {
+        var app = PHONE_APPS[phone.sel];
+        if (!app) return;
+        if (app === 'CLOSE') { phone = null; return; }
+        phone.app = app.toLowerCase(); phone.sel = 0; sfx.blip();
+      }
+    } else if (esc && !phone.thread) { phone.app = 'home'; phone.sel = 0; }
+    else if (phone.app === 'contacts') {
+      var list = metContacts();
+      if (up && list.length) phone.sel = (phone.sel + list.length - 1) % list.length;
+      if (dn && list.length) phone.sel = (phone.sel + 1) % list.length;
+    } else if (phone.app === 'texts') {
+      if (phone.thread) { updateThread(up, dn, ok, esc); return; }
+      var tl = metContacts();
+      if (up && tl.length) phone.sel = (phone.sel + tl.length - 1) % tl.length;
+      if (dn && tl.length) phone.sel = (phone.sel + 1) % tl.length;
+      if (ok && tl.length) {
+        var id = tl[phone.sel % tl.length];
+        if (!textable(id)) { phone.reply = [NPCS[id].name + ' hasn\'t given you', 'their number yet.', 'Get closer IRL (or Spark).']; sfx.err(); }
+        else { phone.thread = id; phone.sel = 0; sfx.blip(); }
+      }
+    } else if (phone.app === 'spark') {
+      var cands = Object.keys(NPCS).filter(function (id) { return !rel(id).matched; });
+      if (!cands.length) { if (ok || esc) { phone.app = 'home'; phone.sel = 0; } return; }
+      phone.spIdx = phone.spIdx % cands.length;
+      var sid = cands[phone.spIdx];
+      if (lt) { phone.spIdx = (phone.spIdx + 1) % cands.length; sfx.blip(); }
+      if (rt || ok) {
+        var r = rel(sid);
+        if (r.sparkDay === G.day) { phone.reply = ['Easy! You already liked', 'this profile today.']; }
+        else {
+          r.sparkDay = G.day;
+          if (r.v >= 10 || Math.random() < 0.25 + coolStat() * 0.1) {
+            r.matched = true; bumpRel(sid, 4);
+            if (r.known.indexOf('topic') < 0) r.known.push('topic');
+            phone.reply = ['*** IT\'S A SPARK! ***', NPCS[sid].name + ' matched with you!', 'You can text them now.'];
+            sfx.heart(); save();
+          } else {
+            phone.reply = [NPCS[sid].name + ' left you on read.', 'Maybe raise your COOL...']; sfx.err();
+          }
+        }
+      }
+    } else if (phone.app === 'chirp') {
+      if (up) phone.feedOff = Math.max(0, phone.feedOff - 1);
+      if (dn) phone.feedOff = Math.min(Math.max(0, G.feed.length - 4), phone.feedOff + 1);
+    }
+  }
+  function updateThread(up, dn, ok, esc) {
+    var id = phone.thread;
+    var acts = ['TEXT A VIBE', 'INVITE: DINER $' + VENUE_COST.diner, 'INVITE: BEACH', 'INVITE: CLUB $' + VENUE_COST.club, 'BACK'];
+    if (esc) { phone.thread = null; phone.sel = 0; return; }
+    if (up) phone.sel = (phone.sel + acts.length - 1) % acts.length;
+    if (dn) phone.sel = (phone.sel + 1) % acts.length;
+    if (!ok) return;
+    var pick = acts[phone.sel];
+    if (!pick) return;
+    if (pick === 'BACK') { phone.thread = null; phone.sel = 0; return; }
+    if (pick === 'TEXT A VIBE') {
+      if (!coolFor(id, 'text')) { phone.reply = ['(read 2 min ago)', 'Give them a beat to reply!']; return; }
+      bumpRel(id, 2);
+      var vibes = ['ok that made me smile', 'lol stop it (don\'t stop)', 'thinking about the strip rn', 'you\'re trouble. good trouble.'];
+      phone.reply = [NPCS[id].name + ':', '"' + vibes[rel(id).li % vibes.length] + '"', '(+2 <3)'];
+      sfx.heart(); save();
+      return;
+    }
+    var venue = pick.indexOf('DINER') >= 0 ? 'diner' : (pick.indexOf('BEACH') >= 0 ? 'beach' : 'club');
+    if (rel(id).v < 25) { phone.reply = [NPCS[id].name + ':', '"a date? we barely know', 'each other irl! chat me up"']; sfx.err(); return; }
+    if (G.cash < VENUE_COST[venue]) { phone.reply = ['Your wallet says no.', 'Work a shift first!']; sfx.err(); return; }
+    scheduleDate(id, venue);
+    phone.reply = [NPCS[id].name + ':', '"' + (NPC_META[id].fav === venue ? 'my FAVORITE place! omw' : 'see you there!') + ' ' + (venue === 'club' ? '(after 8!)' : '') + '"',
+      'They\'re heading there now.'];
+    sfx.ding();
+  }
+  function drawPhone() {
+    if (!phone) return;
+    // bezel + screen
+    ctx.fillStyle = '#0a0014'; ctx.fillRect(98, 6, 124, 168);
+    ctx.fillStyle = PAL.P; ctx.fillRect(98, 6, 124, 1);
+    ctx.fillStyle = '#120430'; ctx.fillRect(102, 14, 116, 152);
+    ctx.fillStyle = '#2b1b3d'; ctx.fillRect(148, 9, 24, 3);
+    txt(clockStr(), 160, 24, '#9a8ac0', 'center');
+    var y0 = 40;
+    if (phone.reply) {
+      for (var rl = 0; rl < phone.reply.length; rl++) txt(phone.reply[rl], 160, 70 + rl * 12, rl === 0 ? PAL.C : PAL.W, 'center');
+      txt('E: ok', 160, 150, '#9a8ac0', 'center');
+      return;
+    }
+    if (phone.app === 'home') {
+      txt('* STRIPPHONE *', 160, y0 - 4, PAL.C, 'center', 'bold 8px monospace');
+      for (var i = 0; i < PHONE_APPS.length; i++) {
+        var sel = phone.sel === i;
+        txt((sel ? '> ' : '  ') + PHONE_APPS[i], 116, y0 + 14 + i * 13, sel ? PAL.W : '#b89ad0');
+      }
+      txt('P/ESC: close', 160, 158, '#9a8ac0', 'center');
+    } else if (phone.app === 'contacts') {
+      txt('CONTACTS', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
+      var list = metContacts();
+      if (!list.length) txt('Go meet people!', 160, 80, '#9a8ac0', 'center');
+      for (var c = 0; c < list.length; c++) {
+        var id = list[c], sel2 = phone.sel % Math.max(1, list.length) === c;
+        txt((sel2 ? '>' : ' ') + NPCS[id].name, 106, y0 + 12 + c * 13, sel2 ? PAL.W : '#b89ad0');
+        txt(Math.floor(rel(id).v) + '%', 216, y0 + 12 + c * 13, rel(id).steady ? '#ff7f9e' : PAL.C, 'right');
+      }
+      if (list.length) {
+        var cid = list[phone.sel % list.length], kn = rel(cid).known, meta = NPC_META[cid];
+        var likeStr = ['topic', 'food', 'vibe'].map(function (k) {
+          return kn.indexOf(k) >= 0 ? (k === 'vibe' ? (meta.likes.vibe === 'hype' ? 'HYPE' : 'CHILL') : meta.likes[k]) : '???';
+        }).join(' · ');
+        txt(TIER_NAMES[relTier(cid)], 160, 140, '#ff7f9e', 'center');
+        txt(likeStr, 160, 152, PAL.Y, 'center');
+      }
+    } else if (phone.app === 'texts') {
+      if (phone.thread) {
+        var tid = phone.thread;
+        txt(NPCS[tid].name, 160, y0 - 4, PAL.P, 'center', 'bold 8px monospace');
+        var acts = ['TEXT A VIBE', 'INVITE: DINER $' + VENUE_COST.diner, 'INVITE: BEACH', 'INVITE: CLUB $' + VENUE_COST.club, 'BACK'];
+        for (var a = 0; a < acts.length; a++) {
+          var sa = phone.sel === a;
+          txt((sa ? '> ' : '  ') + acts[a], 106, y0 + 12 + a * 13, sa ? PAL.W : '#b89ad0');
+        }
+        if (G.pendingDate) txt('date set: ' + VENUES[G.pendingDate.venue], 160, 150, PAL.Y, 'center');
+      } else {
+        txt('TEXTS', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
+        var tl = metContacts();
+        if (!tl.length) txt('No numbers yet!', 160, 80, '#9a8ac0', 'center');
+        for (var t2 = 0; t2 < tl.length; t2++) {
+          var sel3 = phone.sel % Math.max(1, tl.length) === t2;
+          txt((sel3 ? '>' : ' ') + NPCS[tl[t2]].name, 106, y0 + 12 + t2 * 13, sel3 ? PAL.W : '#b89ad0');
+          txt(textable(tl[t2]) ? 'msg' : 'no #', 216, y0 + 12 + t2 * 13, textable(tl[t2]) ? PAL.C : '#5a4a80', 'right');
+        }
+      }
+    } else if (phone.app === 'spark') {
+      txt('SPARK', 160, y0 - 4, PAL.P, 'center', 'bold 8px monospace');
+      var cands = Object.keys(NPCS).filter(function (id) { return !rel(id).matched; });
+      if (!cands.length) { txt('You sparked everyone.', 160, 80, PAL.C, 'center'); txt('Legend.', 160, 92, PAL.C, 'center'); return; }
+      var sid = cands[phone.spIdx % cands.length], sd = NPCS[sid];
+      ctx.save(); ctx.translate(146, 44); ctx.scale(2, 2);
+      drawSprite(HUM_IDLE, pal4(sd.hair, sd.skin, sd.top, sd.legs), 0, 0, false);
+      drawSprite(HAIRS[sd.hairArt], { H: sd.hair }, 0, 0, false);
+      ctx.restore();
+      txt(sd.name, 160, 90, PAL.W, 'center', 'bold 8px monospace');
+      txt('into: ' + NPC_META[sid].likes.topic, 160, 102, PAL.Y, 'center');
+      var bio = NPC_META[sid].bio;
+      txt(bio.slice(0, 24), 160, 114, '#b89ad0', 'center');
+      if (bio.length > 24) txt(bio.slice(24), 160, 124, '#b89ad0', 'center');
+      txt('< pass        like >', 160, 148, PAL.C, 'center');
+    } else if (phone.app === 'chirp') {
+      txt('# CHIRP', 160, y0 - 4, PAL.C, 'center', 'bold 8px monospace');
+      var posts = G.feed.slice().reverse().slice(phone.feedOff, phone.feedOff + 4);
+      if (!posts.length) txt('Quiet strip today...', 160, 80, '#9a8ac0', 'center');
+      for (var p2 = 0; p2 < posts.length; p2++) {
+        var py = y0 + 10 + p2 * 30;
+        txt('@' + posts[p2].who, 106, py, PAL.P);
+        txt(posts[p2].text.slice(0, 27), 106, py + 9, PAL.W);
+        if (posts[p2].text.length > 27) txt(posts[p2].text.slice(27, 54), 106, py + 18, PAL.W);
+      }
+    }
   }
 
   // ---------- sleep ----------
@@ -1558,7 +2035,8 @@
     if (G.steadyWith) txt('<3 ' + NPCS[G.steadyWith].name, 100, 18, '#ff7f9e');
     if (G.smoothies > 0) txt('x' + G.smoothies + ' SMTH', 160, 18, '#ffb08a');
     txt('DAY ' + G.day + '  ' + clockStr(), W - 6, 9, PAL.W, 'right');
-    if (muted) txt('MUTED', W - 6, 18, '#9a8ac0', 'right');
+    txt(muted ? 'MUTED · P:PHONE' : 'P: PHONE', W - 6, 18, '#9a8ac0', 'right');
+    if (G.pendingDate) txt('DATE @ ' + VENUES[G.pendingDate.venue], W - 70, 18, PAL.Y, 'right');
   }
   function drawPrompt(it) {
     if (!it) return;
@@ -2027,6 +2505,7 @@
       var tp = taps[t];
       if (dlg) { advanceDialog(); continue; }
       if (menu) { menuTap(tp); continue; }
+      if (tp.y < 22 && tp.x > W - 80) { openPhone(); continue; }
       if (interact && tp.y < 60) { /* prompt zone tap -> interact */ interact.fn(); continue; }
       if (G.mode === 'world') {
         var c = cam(), wx = tp.x + c.x, wy = tp.y + c.y;
@@ -2057,6 +2536,7 @@
     else sfx.blip();
   }
   function updateOverlays() {
+    if (phone) { updatePhone(); return true; }
     if (dlg) {
       if (actionPressed()) advanceDialog();
       return true;
@@ -2081,8 +2561,22 @@
     if (G.mode === 'runner') { setMusic('synth'); runner.update(); pressed.length = 0; return; }
     if (G.mode === 'serve') { setMusic('chill'); updateServe(); pressed.length = 0; return; }
     if (G.mode === 'dance') { setMusic('club'); updateDance(); pressed.length = 0; return; }
+    if (G.mode === 'date') {
+      setMusic(dateS && dateS.venue === 'club' ? 'club' : 'chill');
+      updateDate(); pressed.length = 0; return;
+    }
     setMusic(ROOM === 'club' ? 'club' : (ph === 'day' ? 'chill' : 'synth'));
     if (sleepT >= 0) { updateSleep(); pressed.length = 0; taps.length = 0; return; }
+    spreadRumors();
+    // stood somebody up?
+    if (G.pendingDate && nowMin() > G.pendingDate.until) {
+      var stood = G.pendingDate.npc;
+      bumpRel(stood, -6);
+      G.pendingDate = null;
+      showToast(NPCS[stood].name + ' waited... and left. Ouch.');
+      sfx.err(); save();
+    }
+    if (!dlg && !menu && !phone && wasPressed(['KeyP'])) { openPhone(); pressed.length = 0; taps.length = 0; return; }
     var overlayActive = updateOverlays();
     if (!overlayActive) updateNPCs();
     var interact = G.mode === 'world' ? worldInteract() : roomInteract();
@@ -2120,14 +2614,16 @@
     if (G.mode === 'runner') { runner.draw(); return; }
     if (G.mode === 'serve') { drawServe(); drawHud(); return; }
     if (G.mode === 'dance') { drawDance(); drawHud(); return; }
+    if (G.mode === 'date') { drawDate(); drawHud(); return; }
     var base = G.mode === 'world' ? drawWorld : drawRoom;
     if (sleepT >= 0) { drawSleep(base); drawHud(); return; }
     base();
     drawHud();
-    if (!dlg && !menu) drawPrompt(G.mode === 'world' ? worldInteract() : roomInteract());
+    if (!dlg && !menu && !phone) drawPrompt(G.mode === 'world' ? worldInteract() : roomInteract());
     drawDialog();
     drawMenu();
     drawToast();
+    drawPhone();
   }
 
   // ---------- main loop ----------
@@ -2152,7 +2648,10 @@
     setTime: function (h) { G.minF = h * 60; },
     mode: function () { return G.mode; },
     room: function () { return ROOM; },
-    npc: function (id) { return npcState[id]; }
+    npc: function (id) { return npcState[id]; },
+    phone: function () { return phone; },
+    date: function () { return dateS; },
+    openPhone: openPhone
   };
 })();
 </script>
