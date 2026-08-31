@@ -109,91 +109,82 @@
     };
   }
 
-  // ---------- people sprites (12x16, feet at bottom, bald base + hair overlay) ----------
+  // ---------- people sprites (12x18, bitizen-style: outlined, big head, squat body) ----------
   var HUM_IDLE = [
-    '....SSSS....',
-    '...SSSSSS...',
-    '..SSSSSSS...',
-    '..SSESSES...',
-    '..SSSSSSS...',
-    '...SSSSS....',
-    '...TTTTT....',
-    '..TTTTTTT...',
-    '.STTTTTTTS..',
-    '.STTTTTTTS..',
-    '...TTTTT....',
-    '...LLLLL....',
-    '...LL.LL....',
-    '...LL.LL....',
-    '...LL.LL....',
-    '...KK.KK....'
+    '...KKKKK....',
+    '..KSSSSSK...',
+    '.KSSSSSSSK..',
+    '.KSESSSESK..',
+    '.KSSSSSSSK..',
+    '.KSSSSSSSK..',
+    '..KSSSSSK...',
+    '...KKKKK....',
+    '..KTTTTTK...',
+    '.KSTTTTTSK..',
+    '.KSTTTTTSK..',
+    '.KSTTTTTSK..',
+    '..KTTTTTK...',
+    '..KLLKKLLK..',
+    '..KLLKKLLK..',
+    '..KLLKKLLK..',
+    '..KLLKKLLK..',
+    '..TTT..TTT..'
   ];
-  var HUM_WALK1 = HUM_IDLE.slice(0, 11).concat([
-    '...LLLLL....',
-    '..LL..LL....',
-    '..LL...LL...',
-    '..LL...LL...',
-    '..KK...KK...'
+  var HUM_WALK1 = HUM_IDLE.slice(0, 13).concat([
+    '..KLLKKLLK..',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.TTT....TTT.'
   ]);
-  var HUM_WALK2 = HUM_IDLE.slice(0, 11).concat([
-    '...LLLLL....',
-    '....LL..LL..',
-    '...LL...LL..',
-    '...LL...LL..',
-    '...KK...KK..'
+  var HUM_WALK2 = HUM_IDLE;
+  var HUM_DANCE = HUM_IDLE.slice(0, 8).concat([
+    'KSKTTTTTKSK.',
+    'KSKTTTTTKSK.',
+    '..KTTTTTK...',
+    '..KTTTTTK...',
+    '..KTTTTTK...',
+    '..KLLKKLLK..',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.TTT....TTT.'
   ]);
-  var HUM_DANCE = [
-    '.S.......S..',
-    '..S.SSS.S...',
-    '..SSSSSSS...',
-    '..SSSSSSS...',
-    '..TSESSET...',
-    '..TSSSSST...',
-    '..TTSSSTT...',
-    '...TTTTT....',
-    '..TTTTTTT...',
-    '...TTTTT....',
-    '...TTTTT....',
-    '...LLLLL....',
-    '..LL...LL...',
-    '..LL...LL...',
-    '..LL...LL...',
-    '..KK...KK...'
-  ];
   function pal4(hair, skin, top, legs) {
     return { H: hair, S: skin, T: top, L: legs, K: PAL.K, E: PAL.K, W: PAL.W };
   }
 
-  // hair overlays, drawn over the head after the body
+  // hair overlays, outlined to match the bitizen base, drawn over the head
   var HAIRS = {
     buzz: [
-      '....HHHH....',
-      '...HHHHHH...'
+      '..KHHHHHK...',
+      '.KHHHHHHHK..'
     ],
     spikes: [
-      '..H.HH.H.H..',
-      '...HHHHHH...',
-      '..HHHHHHH...'
+      '..H.H.H.H...',
+      '..KHHHHHK...',
+      '.KHHHHHHHK..'
     ],
     waves: [
-      '...HHHHH....',
-      '..HHHHHHH...',
-      '..HHHHHHHH..',
-      '..HH.....H..',
-      '..HH.....H..',
-      '..HH........',
-      '..HH........'
+      '..KHHHHHK...',
+      '.KHHHHHHHK..',
+      'KHHHHHHHHHK.',
+      'KHK.....KHK.',
+      'KHK.....KHK.',
+      '.HH......HH.',
+      '..H......H..'
     ],
     mohawk: [
-      '.....HH.....',
-      '.....HH.....',
-      '....HHHH....'
+      '....KHHK....',
+      '....KHHK....',
+      '...KHHHHK...'
     ],
     perm: [
-      '..HHHHHHH...',
-      '.HHHHHHHHH..',
-      '.HHHHHHHHH..',
-      '.HH.....HH..'
+      '.KHHHHHHHK..',
+      'KHHHHHHHHHK.',
+      'KHHHHHHHHHK.',
+      'KHH.....HHK.',
+      '.HH......HH.'
     ]
   };
   var HAIRCUTS = [
@@ -359,9 +350,11 @@
     smoothies: 0,
     rel: {}, steadyWith: null,
     rumors: [], feed: [], pendingDate: null,
+    decor: [],
     hiRunner: 0,
     flags: {}
   };
+  var hang = null; // ephemeral: {a, b, c, until, label} — two NPCs hanging out together
   try { G.hiRunner = parseInt(localStorage.getItem('miamiNightsHi') || '0', 10) || 0; } catch (e) {}
 
   // player position in the diagonal grid: x = avenue axis (c), y = across axis (r)
@@ -387,6 +380,22 @@
     var h = hour(), m = Math.floor(G.minF % 60);
     return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
   }
+  // ---------- the week has a rhythm ----------
+  var DOW = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+  function dayName(d) { return DOW[(d - 1) % 7]; }
+  function eventFor(d) {
+    var w = (d - 1) % 7;
+    if (w === 2) return { key: 'wed', name: 'BURGER WEDNESDAY', desc: 'Diner food half price all day' };
+    if (w === 4 || w === 5) return { key: 'club', name: 'CLUB NIGHT', desc: 'Everyone at Flamingo. 2x dance rewards' };
+    if (w === 6) return { key: 'beach', name: 'BEACH DAY', desc: 'Whole strip on the sand, 12-5. Bonus vibes' };
+    return null;
+  }
+  function isClubNight() { var e = eventFor(G.day); return !!(e && e.key === 'club'); }
+  function isBeachDay() {
+    var e = eventFor(G.day), h = hour();
+    return !!(e && e.key === 'beach' && h >= 12 && h < 17);
+  }
+  function foodFactor() { var e = eventFor(G.day); return e && e.key === 'wed' ? 0.5 : 1; }
   function showToast(t) { toast = { t: t, life: 150 }; }
   function rel(id) {
     if (!G.rel[id]) G.rel[id] = { v: 0, steady: false, cool: {}, li: 0 };
@@ -474,6 +483,32 @@
         r2.posted = true; postRumor(r2);
       }
     }
+    // NPC hangouts: the strip has a life without you
+    if (hang && nowMin() > hang.until) hang = null;
+    if (!hang && Math.random() < 0.3) {
+      var wanderers = [];
+      for (var wid in NPCS) {
+        if (npcState[wid].scene === 'world') wanderers.push(wid);
+      }
+      if (wanderers.length >= 2) {
+        var a = wanderers[Math.floor(Math.random() * wanderers.length)], b = a;
+        // prefer seeded pairs when both are out
+        for (var wi = 0; wi < wanderers.length; wi++) {
+          var cand = wanderers[wi], sa = NPC_META[a].seed;
+          if (cand !== a && (sa.crush === cand || sa.ex === cand || sa.friend === cand)) { b = cand; break; }
+        }
+        if (b === a) b = wanderers[(wanderers.indexOf(a) + 1) % wanderers.length];
+        if (b !== a) {
+          hang = { a: a, b: b, c: 6 + Math.random() * 24, until: nowMin() + 120 };
+          var A = NPCS[a].name, B = NPCS[b].name, sd = NPC_META[a].seed;
+          var htext = sd.ex === b ? A + ' + ' + B + ' spotted together. EXES ALERT.' :
+            (sd.crush === b ? A + ' orbiting ' + B + ' again. Someone tell them.' :
+              (sd.friend === b ? A + ' x ' + B + ' plotting something loud.' :
+                A + ' and ' + B + ' holding down the boardwalk.'));
+          if (Math.random() < 0.6) post('STRIP WATCH', htext);
+        }
+      }
+    }
     // ambient strip chatter every ~6h
     if (nowMin() - lastAmbient > 360) {
       lastAmbient = nowMin();
@@ -553,6 +588,7 @@
         skin: G.skin, hairCol: G.hairCol, hair: G.hair,
         rel: G.rel, steadyWith: G.steadyWith,
         rumors: G.rumors.slice(-20), feed: G.feed.slice(-12), pendingDate: G.pendingDate,
+        decor: G.decor,
         hiRunner: G.hiRunner, flags: G.flags,
         px: Math.round(player.x * 10) / 10, py: Math.round(player.y * 10) / 10
       }));
@@ -570,6 +606,7 @@
       G.skin = s.skin || SKINS[0]; G.hairCol = s.hairCol || HAIRCOLS[0]; G.hair = s.hair || 'spikes';
       G.rel = s.rel || {}; G.steadyWith = s.steadyWith || null;
       G.rumors = s.rumors || []; G.feed = s.feed || []; G.pendingDate = s.pendingDate || null;
+      G.decor = s.decor || [];
       G.hiRunner = Math.max(G.hiRunner, s.hiRunner || 0); G.flags = s.flags || {};
       player.x = s.px == null ? 6 : s.px; player.y = s.py == null ? 3.7 : s.py;
       return true;
@@ -745,6 +782,20 @@
     var h = hour();
     for (var id in NPCS) {
       var def = NPCS[id], st = npcState[id], loc = def.where(h);
+      // event days rewrite everyone's plans
+      if (isClubNight() && (h >= 20 || h < 4) && id !== 'marco') {
+        var CLUBSPOTS = { rico: [250, 150, 1], sofia: [70, 148, 1], kai: [120, 152, 0], bianca: [210, 152, 1], luna: [186, 146, 1], dj: [160, 118, 0] };
+        var cs = CLUBSPOTS[id];
+        if (cs) loc = { scene: 'club', x: cs[0], y: cs[1], dance: !!cs[2] };
+      } else if (isBeachDay()) {
+        var BSPOTS = { rico: [5, 10], sofia: [10, 16], kai: [16, 22], bianca: [4, 9], luna: [22, 27], dj: [26, 31], marco: [12, 18] };
+        var bs = BSPOTS[id];
+        if (bs) loc = { scene: 'world', min: bs[0], max: bs[1], r: 8 + (id.length % 3) * 0.3 };
+      }
+      // a hangout pulls the pair into the same stretch of boardwalk
+      if (hang && (hang.a === id || hang.b === id) && loc && loc.min != null) {
+        loc = { scene: 'world', min: hang.c - 2, max: hang.c + 2, r: loc.r, fast: loc.fast };
+      }
       // a planned date pulls them to the venue, whatever their schedule says
       if (G.pendingDate && G.pendingDate.npc === id) {
         var pv = G.pendingDate.venue;
@@ -808,8 +859,13 @@
       if (!coolFor(id, 'chat')) { npcSay(id, ['Give me a minute to miss you first!'], 0); return; }
       var pool = def.lines[relTier(id)];
       var line = pool[r.li % pool.length]; r.li++;
+      var lines = [line];
+      if (hang && id !== hang.a && id !== hang.b && Math.random() < 0.4) {
+        lines.push('Seen ' + NPCS[hang.a].name + ' and ' + NPCS[hang.b].name + ' today? Soap opera, this strip.');
+      }
       var learned = maybeLearn(id);
-      npcSay(id, learned ? [line, learned] : [line], 3);
+      if (learned) lines.push(learned);
+      npcSay(id, lines, 3 + (isBeachDay() && G.mode === 'world' ? 1 : 0));
     } });
     items.push({ label: 'COMPLIMENT', right: '++', fn: function () {
       menu = null;
@@ -908,6 +964,11 @@
     });
     menu = { title: 'WARDROBE', items: items, idx: 0 };
   }
+  var DECOR = [
+    { id: 'lava',   name: 'LAVA LAMP',      price: 30 },
+    { id: 'flam',   name: 'NEON FLAMINGO',  price: 60 },
+    { id: 'stereo', name: 'TURBO STEREO',   price: 90 }
+  ];
   function openShopMenu() {
     var items = [];
     OUTFITS.forEach(function (o) {
@@ -923,16 +984,30 @@
         }
       });
     });
+    DECOR.forEach(function (d) {
+      var owned = G.decor.indexOf(d.id) >= 0;
+      items.push({
+        label: 'HOME: ' + d.name, right: owned ? 'OWNED' : '$' + d.price,
+        fn: function () {
+          if (owned) { showToast('Already glowing at home!'); return; }
+          if (G.cash < d.price) { showToast('Not enough cash!'); sfx.err(); return; }
+          G.cash -= d.price; G.decor.push(d.id); G.rep += 1;
+          sfx.coin(); showToast(d.name + ' delivered to your place! +1 REP'); menu = null; save();
+        }
+      });
+    });
     menu = { title: 'STAR BOUTIQUE', items: items, idx: 0 };
   }
   function openFoodMenu() {
+    var f = foodFactor();
+    var pB = Math.ceil(10 * f), pS = Math.ceil(6 * f);
     menu = {
-      title: 'OCEAN DINER', idx: 0, items: [
-        { label: 'BURGER  +45 EN', right: '$10', fn: function () { buyFood(10, 45); } },
-        { label: 'SMOOTHIE +20 EN', right: '$6', fn: function () { buyFood(6, 20); } },
-        { label: 'SMOOTHIE TO-GO', right: '$6', fn: function () {
-            if (G.cash < 6) { showToast('Not enough cash!'); sfx.err(); return; }
-            G.cash -= 6; G.smoothies++; sfx.coin(); showToast('Smoothie packed! Gift it with G.'); menu = null; save();
+      title: 'OCEAN DINER' + (f < 1 ? ' · BURGER WEDNESDAY!' : ''), idx: 0, items: [
+        { label: 'BURGER  +45 EN', right: '$' + pB, fn: function () { buyFood(pB, 45); } },
+        { label: 'SMOOTHIE +20 EN', right: '$' + pS, fn: function () { buyFood(pS, 20); } },
+        { label: 'SMOOTHIE TO-GO', right: '$' + pS, fn: function () {
+            if (G.cash < pS) { showToast('Not enough cash!'); sfx.err(); return; }
+            G.cash -= pS; G.smoothies++; sfx.coin(); showToast('Smoothie packed! Gift it via socials.'); menu = null; save();
           } }
       ]
     };
@@ -1138,7 +1213,7 @@
     txt(secs + 's', W / 2, 40, secs < 10 ? PAL.P : PAL.W, 'center');
     // customer
     drawSprite(HUM_IDLE, serve.cust, 60, 78, false);
-    drawSprite(HAIRS[serve.served % 2 ? 'waves' : 'spikes'], { H: '#1b1b29' }, 60, 78, false);
+    drawSprite(HAIRS[serve.served % 2 ? 'waves' : 'spikes'], { H: '#1b1b29', K: PAL.K }, 60, 78, false);
     // order bubble
     ctx.fillStyle = PAL.W; ctx.fillRect(80, 62, 34, 26);
     ctx.fillStyle = PAL.K; ctx.fillRect(80, 62, 34, 1); ctx.fillRect(80, 87, 34, 1);
@@ -1180,8 +1255,10 @@
   }
   function endDance() {
     var s = dance.score, partner = dance.partner;
-    var repGain = s >= 14 ? 3 : (s >= 9 ? 2 : (s >= 4 ? 1 : 0));
-    G.rep += repGain; G.cash += s;
+    var mult = isClubNight() ? 2 : 1;
+    var repGain = (s >= 14 ? 3 : (s >= 9 ? 2 : (s >= 4 ? 1 : 0))) * mult;
+    G.rep += repGain; G.cash += s * mult;
+    if (mult > 1 && s >= 4) showToast('CLUB NIGHT! Rewards doubled!');
     G.mode = 'room';
     if (partner) {
       var d = s >= 9 ? 10 : (s >= 4 ? 5 : 1);
@@ -1189,10 +1266,10 @@
       if (s >= 4) witness('dance', partner);
       sayLines(NPCS[partner].name, [
         s >= 9 ? 'THAT was a dance. My heart, honestly.' : 'Fun! Wobbly, but fun!',
-        '+' + repGain + ' REP, $' + s + ' tips, and they loved it.'
+        '+' + repGain + ' REP, $' + (s * mult) + ' tips, and they loved it.'
       ], d);
     } else {
-      sayLines('DJ NEON', ['You hit ' + s + ' moves!', '+' + repGain + ' REP and $' + s + ' in tips!']);
+      sayLines('DJ NEON', ['You hit ' + s + ' moves!', '+' + repGain + ' REP and $' + (s * mult) + ' in tips!']);
     }
     G.minF += 60;
     dance = null; save();
@@ -1384,7 +1461,7 @@
     return Object.keys(NPCS).filter(function (id) { return G.rel[id] && (G.rel[id].v > 0 || G.rel[id].matched); });
   }
   function textable(id) { return relTier(id) >= 1 || rel(id).matched; }
-  var PHONE_APPS = ['CONTACTS', 'TEXTS', 'SPARK', 'CHIRP', 'CLOSE'];
+  var PHONE_APPS = ['CONTACTS', 'TEXTS', 'SPARK', 'CHIRP', 'EVENTS', 'CLOSE'];
   function updatePhone() {
     if (wasPressed(['KeyP'])) { phone = null; return; } // P toggles the phone shut from anywhere
     var up = wasPressed(['ArrowUp', 'KeyW']), dn = wasPressed(['ArrowDown', 'KeyS']);
@@ -1544,7 +1621,7 @@
       var sid = cands[phone.spIdx % cands.length], sd = NPCS[sid];
       ctx.save(); ctx.translate(146, 44); ctx.scale(2, 2);
       drawSprite(HUM_IDLE, pal4(sd.hair, sd.skin, sd.top, sd.legs), 0, 0, false);
-      drawSprite(HAIRS[sd.hairArt], { H: sd.hair }, 0, 0, false);
+      drawSprite(HAIRS[sd.hairArt], { H: sd.hair, K: PAL.K }, 0, 0, false);
       ctx.restore();
       txt(sd.name, 160, 90, PAL.W, 'center', 'bold 8px monospace');
       txt('into: ' + NPC_META[sid].likes.topic, 160, 102, PAL.Y, 'center');
@@ -1552,6 +1629,22 @@
       txt(bio.slice(0, 24), 160, 114, '#b89ad0', 'center');
       if (bio.length > 24) txt(bio.slice(24), 160, 124, '#b89ad0', 'center');
       txt('< pass        like >', 160, 148, PAL.C, 'center');
+    } else if (phone.app === 'events') {
+      txt('THIS WEEK', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
+      var ey = y0 + 12;
+      for (var ed = 0; ed < 4; ed++) {
+        var dd = G.day + ed, evd = eventFor(dd);
+        var tag = ed === 0 ? 'TODAY' : dayName(dd);
+        txt(tag, 106, ey, ed === 0 ? PAL.C : '#9a8ac0');
+        if (evd) {
+          txt(evd.name, 106, ey + 10, PAL.P);
+          txt(evd.desc.slice(0, 27), 106, ey + 19, '#b89ad0');
+          ey += 33;
+        } else {
+          txt('just vibes', 106, ey + 10, '#5a4a80');
+          ey += 24;
+        }
+      }
     } else if (phone.app === 'chirp') {
       txt('# CHIRP', 160, y0 - 4, PAL.C, 'center', 'bold 8px monospace');
       var posts = G.feed.slice().reverse().slice(phone.feedOff, phone.feedOff + 4);
@@ -1571,7 +1664,11 @@
     if (sleepT === 60) {
       G.day++; G.minF = 8 * 60; G.energy = 100;
     }
-    if (sleepT > 130) { sleepT = -1; save(); showToast('A brand new day on the strip!'); }
+    if (sleepT > 130) {
+      sleepT = -1; save();
+      var ev = eventFor(G.day);
+      showToast(ev ? 'TODAY: ' + ev.name + '!' : 'A brand new day on the strip!');
+    }
   }
   function drawSleep(base) {
     base();
@@ -1811,9 +1908,9 @@
   function drawPerson(art, palette, x, y, flip, hairArt, hairCol) {
     ctx.fillStyle = 'rgba(5,0,15,0.3)';
     ctx.fillRect(Math.round(x) - 5, Math.round(y) - 1, 10, 2);
-    drawSprite(art, palette, x - 6, y - 16, flip);
+    drawSprite(art, palette, x - 6, y - 18, flip);
     if (hairArt && HAIRS[hairArt]) {
-      drawSprite(HAIRS[hairArt], { H: hairCol || '#1b1b29' }, x - 6, y - 16 + (art === HUM_DANCE ? 1 : 0), flip);
+      drawSprite(HAIRS[hairArt], { H: hairCol || '#1b1b29', K: PAL.K }, x - 6, y - 18, flip);
     }
   }
   function personArt(moving, animFrame, dancing) {
@@ -1952,6 +2049,29 @@
     ctx.fillStyle = '#1a0b2e'; ctx.fillRect(96, 34, 22, 28);
     ctx.fillStyle = PAL.P; ctx.fillRect(98, 44, 18, 1);
     ctx.fillStyle = PAL.Y; ctx.fillRect(102, 38, 10, 5);
+    // your decor collection
+    if (G.decor.indexOf('lava') >= 0) {
+      ctx.fillStyle = '#3b2a52'; ctx.fillRect(214, 102, 8, 12);
+      var blob = Math.floor(frame / 25) % 3;
+      ctx.fillStyle = PAL.O; ctx.fillRect(216, 105 + blob * 2, 4, 4);
+      ctx.fillStyle = PAL.Y; ctx.fillRect(217, 106 + blob * 2, 2, 2);
+    }
+    if (G.decor.indexOf('flam') >= 0) {
+      var fl = (frame % 80) < 6 ? '#8a2a5c' : PAL.P;
+      ctx.fillStyle = fl;
+      ctx.fillRect(132, 40, 2, 12); ctx.fillRect(130, 36, 8, 6);
+      ctx.fillRect(136, 34, 3, 3); ctx.fillRect(132, 52, 1, 8); ctx.fillRect(135, 52, 1, 8);
+      ctx.fillStyle = PAL.C; ctx.fillRect(139, 35, 2, 1);
+    }
+    if (G.decor.indexOf('stereo') >= 0) {
+      ctx.fillStyle = PAL.K; ctx.fillRect(24, 100, 22, 14);
+      ctx.fillStyle = '#2b2b3d'; ctx.fillRect(26, 102, 18, 10);
+      for (var eq = 0; eq < 4; eq++) {
+        var hgt = 2 + ((frame >> 3) + eq * 3) % 6;
+        ctx.fillStyle = eq % 2 ? PAL.C : PAL.P;
+        ctx.fillRect(28 + eq * 4, 110 - hgt, 2, hgt);
+      }
+    }
   }
   function drawDinerProps() {
     // counter
@@ -2034,7 +2154,7 @@
     txt('COOL ' + coolStat(), 106, 9, PAL.C);
     if (G.steadyWith) txt('<3 ' + NPCS[G.steadyWith].name, 100, 18, '#ff7f9e');
     if (G.smoothies > 0) txt('x' + G.smoothies + ' SMTH', 160, 18, '#ffb08a');
-    txt('DAY ' + G.day + '  ' + clockStr(), W - 6, 9, PAL.W, 'right');
+    txt(dayName(G.day) + ' D' + G.day + '  ' + clockStr(), W - 6, 9, PAL.W, 'right');
     txt(muted ? 'MUTED · P:PHONE' : 'P: PHONE', W - 6, 18, '#9a8ac0', 'right');
     if (G.pendingDate) txt('DATE @ ' + VENUES[G.pendingDate.venue], W - 70, 18, PAL.Y, 'right');
   }
@@ -2478,7 +2598,7 @@
     ctx.translate(226, 60);
     ctx.scale(4, 4);
     drawSprite(HUM_IDLE, playerPal(), 0, 0, false);
-    drawSprite(HAIRS[G.hair], { H: hairColor() }, 0, 0, false);
+    drawSprite(HAIRS[G.hair], { H: hairColor(), K: PAL.K }, 0, 0, false);
     ctx.restore();
     txt('E: next   ARROWS: change', W / 2, 170, '#9a8ac0', 'center');
   }
@@ -2584,7 +2704,11 @@
       // clock only ticks while you're free-roaming; the beach life gets on you
       G.minF += 1 / 60;
       G.hygiene = Math.max(0, G.hygiene - 1 / 2400);
-      if (G.minF >= 1440) { G.minF -= 1440; G.day++; }
+      if (G.minF >= 1440) {
+        G.minF -= 1440; G.day++;
+        var mev = eventFor(G.day);
+        if (mev) showToast('It\'s midnight... and ' + mev.name + ' is TODAY!');
+      }
       if (G.mode === 'world') moveActor(player, true);
       else moveActor(roomPos, false);
       if (interact && actionPressed()) { player.tap = null; interact.fn(); }
