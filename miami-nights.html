@@ -351,6 +351,7 @@
     rel: {}, steadyWith: null,
     rumors: [], feed: [], pendingDate: null,
     decor: [],
+    npcLove: { 'bianca|rico': { v: 30, dating: false }, 'kai|sofia': { v: 20, dating: false }, 'dj|luna': { v: 25, dating: false } },
     hiRunner: 0,
     flags: {}
   };
@@ -391,11 +392,47 @@
     return null;
   }
   function isClubNight() { var e = eventFor(G.day); return !!(e && e.key === 'club'); }
+  function isRainy(d) { return d >= 2 && mulberry32(d * 131 + 7)() < 0.22; }
   function isBeachDay() {
     var e = eventFor(G.day), h = hour();
-    return !!(e && e.key === 'beach' && h >= 12 && h < 17);
+    return !!(e && e.key === 'beach' && h >= 12 && h < 17 && !isRainy(G.day));
   }
   function foodFactor() { var e = eventFor(G.day); return e && e.key === 'wed' ? 0.5 : 1; }
+  // ---------- the characters love each other too ----------
+  function pairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+  function loveOf(a, b) {
+    var k = pairKey(a, b);
+    if (!G.npcLove[k]) G.npcLove[k] = { v: 0, dating: false };
+    return G.npcLove[k];
+  }
+  function npcPartner(id) {
+    for (var k in G.npcLove) {
+      if (!G.npcLove[k].dating) continue;
+      var pr = k.split('|');
+      if (pr[0] === id) return pr[1];
+      if (pr[1] === id) return pr[0];
+    }
+    return null;
+  }
+  function onNewDay() {
+    // couples sometimes combust on their own
+    for (var k in G.npcLove) {
+      var L = G.npcLove[k];
+      if (L.dating && Math.random() < 0.08) {
+        L.dating = false; L.v = 25;
+        var pr = k.split('|');
+        post('STRIP WATCH', NPCS[pr[0]].name + ' + ' + NPCS[pr[1]].name + ' are DONE. The strip mourns.');
+      }
+    }
+    var ev = eventFor(G.day);
+    if (isRainy(G.day)) {
+      showToast('Rain on the strip today.' + (ev && ev.key === 'beach' ? ' BEACH DAY is off.' : ''));
+    } else if (ev) {
+      showToast('TODAY: ' + ev.name + '!');
+    } else {
+      showToast('A brand new day on the strip!');
+    }
+  }
   function showToast(t) { toast = { t: t, life: 150 }; }
   function rel(id) {
     if (!G.rel[id]) G.rel[id] = { v: 0, steady: false, cool: {}, li: 0 };
@@ -451,6 +488,7 @@
     var texts = {
       flirt: 'Spotted: YOU + ' + W2 + ' getting flirty on the strip',
       dance: 'YOU and ' + W2 + ' TORE UP the Flamingo floor',
+      volley: 'YOU went OFF at beach volleyball. ' + W2 + ' can confirm.',
       date: 'Date night alert: YOU x ' + W2,
       steady: 'IT\'S OFFICIAL: YOU + ' + W2 + ' <3',
       breakup: W2 + ' is single again. Drama on the strip.'
@@ -492,20 +530,34 @@
       }
       if (wanderers.length >= 2) {
         var a = wanderers[Math.floor(Math.random() * wanderers.length)], b = a;
-        // prefer seeded pairs when both are out
-        for (var wi = 0; wi < wanderers.length; wi++) {
-          var cand = wanderers[wi], sa = NPC_META[a].seed;
-          if (cand !== a && (sa.crush === cand || sa.ex === cand || sa.friend === cand)) { b = cand; break; }
+        // dating couples find each other first, then seeded pairs
+        for (var wj = 0; wj < wanderers.length && b === a; wj++) {
+          var pd = npcPartner(wanderers[wj]);
+          if (pd && wanderers.indexOf(pd) >= 0) { a = wanderers[wj]; b = pd; }
+        }
+        if (b === a) {
+          for (var wi = 0; wi < wanderers.length; wi++) {
+            var cand = wanderers[wi], sa = NPC_META[a].seed;
+            if (cand !== a && (sa.crush === cand || sa.ex === cand || sa.friend === cand)) { b = cand; break; }
+          }
         }
         if (b === a) b = wanderers[(wanderers.indexOf(a) + 1) % wanderers.length];
         if (b !== a) {
           hang = { a: a, b: b, c: 6 + Math.random() * 24, until: nowMin() + 120 };
-          var A = NPCS[a].name, B = NPCS[b].name, sd = NPC_META[a].seed;
-          var htext = sd.ex === b ? A + ' + ' + B + ' spotted together. EXES ALERT.' :
-            (sd.crush === b ? A + ' orbiting ' + B + ' again. Someone tell them.' :
-              (sd.friend === b ? A + ' x ' + B + ' plotting something loud.' :
-                A + ' and ' + B + ' holding down the boardwalk.'));
-          if (Math.random() < 0.6) post('STRIP WATCH', htext);
+          var A = NPCS[a].name, B = NPCS[b].name, sd2 = NPC_META[a].seed;
+          var L = loveOf(a, b);
+          L.v = Math.min(100, L.v + 8);
+          if (L.v >= 60 && !L.dating && Math.random() < 0.5) {
+            L.dating = true;
+            post('STRIP WATCH', 'IT\'S OFFICIAL: ' + A + ' + ' + B + ' <3');
+          } else {
+            var htext = L.dating ? A + ' + ' + B + ' being disgustingly cute again.' :
+              (sd2.ex === b ? A + ' + ' + B + ' spotted together. EXES ALERT.' :
+                (sd2.crush === b ? A + ' orbiting ' + B + ' again. Someone tell them.' :
+                  (sd2.friend === b ? A + ' x ' + B + ' plotting something loud.' :
+                    A + ' and ' + B + ' holding down the boardwalk.')));
+            if (Math.random() < 0.6) post('STRIP WATCH', htext);
+          }
         }
       }
     }
@@ -588,7 +640,7 @@
         skin: G.skin, hairCol: G.hairCol, hair: G.hair,
         rel: G.rel, steadyWith: G.steadyWith,
         rumors: G.rumors.slice(-20), feed: G.feed.slice(-12), pendingDate: G.pendingDate,
-        decor: G.decor,
+        decor: G.decor, npcLove: G.npcLove,
         hiRunner: G.hiRunner, flags: G.flags,
         px: Math.round(player.x * 10) / 10, py: Math.round(player.y * 10) / 10
       }));
@@ -607,6 +659,7 @@
       G.rel = s.rel || {}; G.steadyWith = s.steadyWith || null;
       G.rumors = s.rumors || []; G.feed = s.feed || []; G.pendingDate = s.pendingDate || null;
       G.decor = s.decor || [];
+      G.npcLove = s.npcLove || G.npcLove;
       G.hiRunner = Math.max(G.hiRunner, s.hiRunner || 0); G.flags = s.flags || {};
       player.x = s.px == null ? 6 : s.px; player.y = s.py == null ? 3.7 : s.py;
       return true;
@@ -792,6 +845,12 @@
         var bs = BSPOTS[id];
         if (bs) loc = { scene: 'world', min: bs[0], max: bs[1], r: 8 + (id.length % 3) * 0.3 };
       }
+      // rain chases everyone indoors (except Kai — surfers don't melt)
+      if (isRainy(G.day) && loc && loc.scene === 'world' && id !== 'kai') {
+        var RSPOTS = { rico: ['diner', 230, 144], sofia: ['shop', 285, 146], bianca: ['diner', 60, 140] };
+        var rs = RSPOTS[id];
+        loc = rs ? { scene: rs[0], x: rs[1], y: rs[2] } : null;
+      }
       // a hangout pulls the pair into the same stretch of boardwalk
       if (hang && (hang.a === id || hang.b === id) && loc && loc.min != null) {
         loc = { scene: 'world', min: hang.c - 2, max: hang.c + 2, r: loc.r, fast: loc.fast };
@@ -878,8 +937,25 @@
       if (!coolFor(id, 'flirt')) { npcSay(id, ['Slow down, casanova of the coast!'], 0); return; }
       if (relTier(id) < 1) { npcSay(id, ['We literally just met. Bold. And no.'], -2); return; }
       if (G.hygiene < 35) { npcSay(id, [def.flirtNo[1] || 'Not while you smell like low tide.'], -3); return; }
-      var p = 0.35 + coolStat() * 0.09 + rel(id).v * 0.004;
-      if (Math.random() < p) { witness('flirt', id); npcSay(id, [def.flirtYes[r.li % def.flirtYes.length]], 7); }
+      var pn = npcPartner(id);
+      var p = 0.35 + coolStat() * 0.09 + rel(id).v * 0.004 - (pn ? 0.15 : 0);
+      if (Math.random() < p) {
+        witness('flirt', id);
+        if (pn) {
+          // homewrecking has consequences
+          bumpRel(pn, -8);
+          var L = loveOf(id, pn);
+          L.v = Math.max(0, L.v - 20);
+          if (L.v < 40 && L.dating) {
+            L.dating = false;
+            G.rep = Math.max(0, G.rep - 2);
+            post('STRIP WATCH', NPCS[pn].name + ' + ' + NPCS[id].name + ' just split. Word is YOU had something to do with it.');
+          }
+          npcSay(id, [def.flirtYes[r.li % def.flirtYes.length], '(Don\'t tell ' + NPCS[pn].name + '...)'], 7);
+        } else {
+          npcSay(id, [def.flirtYes[r.li % def.flirtYes.length]], 7);
+        }
+      }
       else npcSay(id, [def.flirtNo[r.li % def.flirtNo.length]], -3);
     } });
     if (r.v >= 25) {
@@ -1137,6 +1213,12 @@
     }
     if (Math.abs(player.x - TOWEL_SPOT.c) < 1 && Math.abs(player.y - TOWEL_SPOT.r) < 0.9) {
       return { label: 'CHILL ON TOWEL', fn: chillTowel };
+    }
+    if (Math.abs(player.x - NET_SPOT.c) < 1.4 && Math.abs(player.y - NET_SPOT.r) < 1) {
+      return { label: 'PLAY VOLLEYBALL', fn: function () {
+        if (isRainy(G.day)) { showToast('Net\'s soaked. Not today.'); sfx.err(); return; }
+        startVolley();
+      } };
     }
     return null;
   }
@@ -1454,6 +1536,111 @@
     }
   }
 
+  // ---------- beach volleyball ----------
+  var NET_SPOT = { c: 24.5, r: 8.5 };
+  var volley = null;
+  function startVolley() {
+    if (G.energy < 10) { showToast('Too wiped out to play!'); sfx.err(); return; }
+    G.energy -= 10;
+    volley = { phase: 'serve', t: 0, dur: 88, zone: 0, rally: 0, misses: 0 };
+    G.mode = 'volley';
+    sfx.ding();
+  }
+  function endVolley() {
+    var r = volley.rally;
+    var repGain = r >= 15 ? 3 : (r >= 8 ? 2 : (r >= 3 ? 1 : 0));
+    G.rep += repGain;
+    G.mode = 'world';
+    var lines = ['Rally of ' + r + '! +' + repGain + ' REP.'];
+    if (isBeachDay() && r >= 3) {
+      var ids = npcsIn('world');
+      for (var i = 0; i < ids.length; i++) bumpRel(ids[i], 3);
+      if (ids.length) lines.push('The whole beach watched. Everyone +3 <3');
+      witness('volley', ids[0] || 'kai');
+    }
+    sayLines('BEACH CROWD', lines);
+    G.minF += 45;
+    volley = null; save();
+  }
+  function updateVolley() {
+    if (wasPressed(['Escape'])) { endVolley(); return; }
+    volley.t++;
+    // taps: thirds = zones
+    for (var tp = 0; tp < taps.length; tp++) {
+      var zone = Math.floor(taps[tp].x / (W / 3));
+      pressed.push(ORDER_KEYS[Math.max(0, Math.min(2, zone))]);
+    }
+    taps.length = 0;
+    if (volley.phase === 'serve') {
+      if (volley.t > 26) { volley.phase = 'fly'; volley.t = 0; volley.zone = Math.floor(Math.random() * 3); }
+      return;
+    }
+    if (volley.phase === 'return') {
+      if (volley.t > 24) { volley.phase = 'fly'; volley.t = 0; volley.zone = Math.floor(Math.random() * 3); }
+      return;
+    }
+    // fly phase: hit the right zone in the landing window
+    var frac = volley.t / volley.dur;
+    for (var i = 0; i < 3; i++) {
+      if (wasPressed([ORDER_KEYS[i]])) {
+        if (i === volley.zone && frac > 0.55) {
+          volley.rally++; sfx.hit();
+          volley.dur = Math.max(42, volley.dur - 4);
+          volley.phase = 'return'; volley.t = 0;
+        } else {
+          volley.misses++; sfx.miss();
+          volley.phase = 'serve'; volley.t = 0;
+        }
+        break;
+      }
+    }
+    if (volley.phase === 'fly' && volley.t >= volley.dur) {
+      volley.misses++; sfx.miss();
+      volley.phase = 'serve'; volley.t = 0;
+    }
+    if (volley.misses >= 3) endVolley();
+  }
+  function drawVolley() {
+    var ph = phase();
+    drawBackdrop(ph, 200, true);
+    drawGroundBands(PHASES[ph], 60, 130);
+    ctx.fillStyle = 'rgba(8,1,22,0.35)'; ctx.fillRect(0, 0, W, H);
+    txt('BEACH VOLLEYBALL', W / 2, 20, PAL.Y, 'center', 'bold 10px monospace');
+    txt('RALLY ' + volley.rally, 60, 36, PAL.C, 'left');
+    for (var m = 0; m < 3; m++) txt('x', 246 + m * 10, 36, m < volley.misses ? PAL.P : '#3b2a52', 'left', 'bold 8px monospace');
+    // net
+    ctx.fillStyle = '#d8cba0'; ctx.fillRect(60, 74, 3, 30); ctx.fillRect(258, 74, 3, 30);
+    ctx.fillStyle = PAL.W;
+    for (var nx = 63; nx < 258; nx += 4) ctx.fillRect(nx, 76, 2, 1);
+    for (var nx2 = 63; nx2 < 258; nx2 += 4) ctx.fillRect(nx2 + 2, 82, 2, 1);
+    // zones on the near sand
+    var ZX = [90, 160, 230];
+    for (var z = 0; z < 3; z++) {
+      ctx.fillStyle = volley.phase === 'fly' && volley.zone === z && volley.t / volley.dur > 0.55 ? PAL.C : '#5a4a80';
+      ctx.fillRect(ZX[z] - 14, 138, 28, 2);
+      txt(['<', 'v', '>'][z], ZX[z], 152, PAL.Y, 'center', 'bold 10px monospace');
+    }
+    // opponent (Kai's side of the net)
+    var kd = NPCS.kai;
+    drawPerson(HUM_IDLE, pal4(kd.hair, kd.skin, kd.top, kd.legs), 160 + Math.round(Math.sin(frame * 0.05) * 30), 72, false, kd.hairArt, kd.hair);
+    // you
+    drawPerson(personArt(true, frame, false), playerPal(), 160, 168, false, G.hair, hairColor());
+    // ball
+    if (volley.phase === 'fly') {
+      var f2 = volley.t / volley.dur;
+      var bx = 160 + (ZX[volley.zone] - 160) * f2;
+      var by = 70 + (134 - 70) * f2 - Math.sin(Math.PI * f2) * 34;
+      ctx.fillStyle = 'rgba(5,0,15,0.3)';
+      ctx.fillRect(Math.round(160 + (ZX[volley.zone] - 160) * f2) - 2, 136, 5, 2);
+      ctx.fillStyle = PAL.W;
+      ctx.fillRect(Math.round(bx) - 2, Math.round(by) - 2, 5, 5);
+      ctx.fillStyle = PAL.P; ctx.fillRect(Math.round(bx) - 2, Math.round(by), 5, 1);
+    } else {
+      txt(volley.phase === 'serve' ? 'KAI SERVES...' : 'NICE!', W / 2, 120, PAL.W, 'center');
+    }
+    txt('hit LEFT / DOWN / RIGHT as it lands (tap thirds)', W / 2, 174, '#9a8ac0', 'center');
+  }
+
   // ---------- the phone: contacts, texts, Spark, Chirp ----------
   var phone = null;
   function openPhone() { phone = { app: 'home', sel: 0, cIdx: 0, spIdx: 0, reply: null, feedOff: 0, thread: null }; sfx.blip(); }
@@ -1591,7 +1778,8 @@
         var likeStr = ['topic', 'food', 'vibe'].map(function (k) {
           return kn.indexOf(k) >= 0 ? (k === 'vibe' ? (meta.likes.vibe === 'hype' ? 'HYPE' : 'CHILL') : meta.likes[k]) : '???';
         }).join(' · ');
-        txt(TIER_NAMES[relTier(cid)], 160, 140, '#ff7f9e', 'center');
+        var cpn = npcPartner(cid);
+        txt(TIER_NAMES[relTier(cid)] + (cpn && cpn !== 'you' ? ' · W/ ' + NPCS[cpn].name : ''), 160, 140, '#ff7f9e', 'center');
         txt(likeStr, 160, 152, PAL.Y, 'center');
       }
     } else if (phone.app === 'texts') {
@@ -1633,15 +1821,16 @@
       txt('THIS WEEK', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
       var ey = y0 + 12;
       for (var ed = 0; ed < 4; ed++) {
-        var dd = G.day + ed, evd = eventFor(dd);
-        var tag = ed === 0 ? 'TODAY' : dayName(dd);
+        var dd = G.day + ed, evd = eventFor(dd), wet = isRainy(dd);
+        var tag = (ed === 0 ? 'TODAY' : dayName(dd)) + (wet ? ' · RAIN' : '');
         txt(tag, 106, ey, ed === 0 ? PAL.C : '#9a8ac0');
         if (evd) {
-          txt(evd.name, 106, ey + 10, PAL.P);
-          txt(evd.desc.slice(0, 27), 106, ey + 19, '#b89ad0');
+          var off = wet && evd.key === 'beach';
+          txt(evd.name + (off ? ' - OFF' : ''), 106, ey + 10, off ? '#5a4a80' : PAL.P);
+          txt(off ? 'rained out, sorry' : evd.desc.slice(0, 27), 106, ey + 19, '#b89ad0');
           ey += 33;
         } else {
-          txt('just vibes', 106, ey + 10, '#5a4a80');
+          txt(wet ? 'stay in, text someone' : 'just vibes', 106, ey + 10, '#5a4a80');
           ey += 24;
         }
       }
@@ -1665,9 +1854,9 @@
       G.day++; G.minF = 8 * 60; G.energy = 100;
     }
     if (sleepT > 130) {
-      sleepT = -1; save();
-      var ev = eventFor(G.day);
-      showToast(ev ? 'TODAY: ' + ev.name + '!' : 'A brand new day on the strip!');
+      sleepT = -1;
+      onNewDay();
+      save();
     }
   }
   function drawSleep(base) {
@@ -1949,6 +2138,17 @@
     if (tow.x > -40 && tow.x < W + 40) {
       ents.push({ y: tow.y, draw: function () { drawTower(tow.x - 12, ph, tow.y); } });
     }
+    var net = at(NET_SPOT.c, NET_SPOT.r);
+    if (net.x > -40 && net.x < W + 40) {
+      ents.push({ y: net.y, draw: function () {
+        ctx.fillStyle = '#d8cba0';
+        ctx.fillRect(net.x - 16, net.y - 16, 2, 16); ctx.fillRect(net.x + 14, net.y - 16, 2, 16);
+        ctx.fillStyle = PAL.W;
+        for (var nx = net.x - 14; nx < net.x + 14; nx += 3) {
+          ctx.fillRect(nx, net.y - 14, 2, 1); ctx.fillRect(nx + 1, net.y - 10, 2, 1);
+        }
+      } });
+    }
     var ids = npcsIn('world');
     for (var n = 0; n < ids.length; n++) {
       var id = ids[n], st = npcState[id], def = NPCS[id];
@@ -1969,6 +2169,19 @@
     } });
     ents.sort(function (a, b) { return a.y - b.y; });
     for (var e = 0; e < ents.length; e++) ents[e].draw();
+    if (isRainy(G.day)) drawRain();
+  }
+
+  function drawRain() {
+    ctx.fillStyle = 'rgba(20,10,60,0.18)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(159,243,255,0.4)';
+    for (var i = 0; i < 70; i++) {
+      var rx = ((i * 37 + frame * 4 + ((i * i) % 13)) % (W + 30)) - 15;
+      var ry = ((i * 53 + frame * 6) % (H + 20)) - 10;
+      ctx.fillRect(rx, ry, 1, 4);
+      ctx.fillRect(rx + 1, ry + 3, 1, 2);
+    }
   }
 
   function drawTower(x, ph, baseY) {
@@ -2154,7 +2367,7 @@
     txt('COOL ' + coolStat(), 106, 9, PAL.C);
     if (G.steadyWith) txt('<3 ' + NPCS[G.steadyWith].name, 100, 18, '#ff7f9e');
     if (G.smoothies > 0) txt('x' + G.smoothies + ' SMTH', 160, 18, '#ffb08a');
-    txt(dayName(G.day) + ' D' + G.day + '  ' + clockStr(), W - 6, 9, PAL.W, 'right');
+    txt((isRainy(G.day) ? 'RAIN ' : '') + dayName(G.day) + ' D' + G.day + '  ' + clockStr(), W - 6, 9, isRainy(G.day) ? PAL.B : PAL.W, 'right');
     txt(muted ? 'MUTED · P:PHONE' : 'P: PHONE', W - 6, 18, '#9a8ac0', 'right');
     if (G.pendingDate) txt('DATE @ ' + VENUES[G.pendingDate.venue], W - 70, 18, PAL.Y, 'right');
   }
@@ -2533,6 +2746,9 @@
       else {
         G.day = 1; G.minF = 9 * 60; G.cash = 40; G.energy = 100; G.hygiene = 100; G.rep = 0;
         G.outfit = 'tee'; G.outfits = ['tee']; G.smoothies = 0; G.rel = {}; G.steadyWith = null; G.flags = {};
+        G.rumors = []; G.feed = []; G.pendingDate = null; G.decor = [];
+        G.npcLove = { 'bianca|rico': { v: 30, dating: false }, 'kai|sofia': { v: 20, dating: false }, 'dj|luna': { v: 25, dating: false } };
+        hang = null;
         player.x = 6; player.y = 3.7;
         av = { row: 0, look: 1, skin: 0, col: 0 };
         G.mode = 'avatar'; sfx.ding();
@@ -2685,6 +2901,7 @@
       setMusic(dateS && dateS.venue === 'club' ? 'club' : 'chill');
       updateDate(); pressed.length = 0; return;
     }
+    if (G.mode === 'volley') { setMusic('chill'); updateVolley(); pressed.length = 0; return; }
     setMusic(ROOM === 'club' ? 'club' : (ph === 'day' ? 'chill' : 'synth'));
     if (sleepT >= 0) { updateSleep(); pressed.length = 0; taps.length = 0; return; }
     spreadRumors();
@@ -2706,8 +2923,7 @@
       G.hygiene = Math.max(0, G.hygiene - 1 / 2400);
       if (G.minF >= 1440) {
         G.minF -= 1440; G.day++;
-        var mev = eventFor(G.day);
-        if (mev) showToast('It\'s midnight... and ' + mev.name + ' is TODAY!');
+        onNewDay();
       }
       if (G.mode === 'world') moveActor(player, true);
       else moveActor(roomPos, false);
@@ -2739,6 +2955,7 @@
     if (G.mode === 'serve') { drawServe(); drawHud(); return; }
     if (G.mode === 'dance') { drawDance(); drawHud(); return; }
     if (G.mode === 'date') { drawDate(); drawHud(); return; }
+    if (G.mode === 'volley') { drawVolley(); drawHud(); return; }
     var base = G.mode === 'world' ? drawWorld : drawRoom;
     if (sleepT >= 0) { drawSleep(base); drawHud(); return; }
     base();
@@ -2775,6 +2992,7 @@
     npc: function (id) { return npcState[id]; },
     phone: function () { return phone; },
     date: function () { return dateS; },
+    volley: function () { return volley; },
     openPhone: openPhone
   };
 })();
