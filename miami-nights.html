@@ -497,6 +497,10 @@
   }
   var lastSpread = 0, lastAmbient = 0;
   function spreadRumors() {
+    // self-heal if the clock ever moved backwards (e.g. loading an older save)
+    if (lastSpread > nowMin()) lastSpread = 0;
+    if (lastAmbient > nowMin()) lastAmbient = 0;
+    if (hang && hang.until - nowMin() > 240) hang = null;
     // every ~30 game-min NPCs sharing a scene swap what they know; some of it leaks to Chirp
     if (nowMin() - lastSpread < 30) return;
     lastSpread = nowMin();
