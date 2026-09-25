@@ -1,0 +1,3399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Miami Nights</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #0d0221;
+    overflow: hidden;
+    touch-action: manipulation;
+    -webkit-user-select: none; user-select: none;
+  }
+  body {
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    font-family: monospace;
+  }
+  #game {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    background: #0d0221;
+  }
+  #hint {
+    color: #7b6ba8; font-size: 12px; letter-spacing: 1px;
+    margin-top: 10px; text-align: center;
+  }
+  #hint b { color: #ff2975; }
+</style>
+</head>
+<body>
+<canvas id="game" width="320" height="180"></canvas>
+<div id="hint"><b>&#8592;&#8594;&#8593;&#8595;</b>/WASD walk &nbsp;·&nbsp; <b>E</b> talk / enter / use &nbsp;·&nbsp; <b>P</b> phone &nbsp;·&nbsp; <b>ESC</b> back &nbsp;·&nbsp; <b>M</b> mute &nbsp;·&nbsp; tapping works too</div>
+<script>
+(function () {
+  'use strict';
+
+  var W = 320, H = 180;
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  function resize() {
+    var availW = window.innerWidth, availH = window.innerHeight - 30;
+    var scale = Math.min(availW / W, availH / H);
+    if (scale >= 1) scale = Math.floor(scale);
+    canvas.style.width = (W * scale) + 'px';
+    canvas.style.height = (H * scale) + 'px';
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- palette ----------
+  var PAL = {
+    K: '#0a0014', P: '#ff2975', D: '#b81b5c', C: '#29ffe3', B: '#9ff3ff',
+    W: '#ffffff', T: '#1b1b29', G: '#5a5a75', Y: '#ffd319', O: '#ff8c1a',
+    U: '#8c1eff', S: '#2b0a4d'
+  };
+
+  // time-of-day looks
+  var PHASES = {
+    day: {
+      sky: ['#2f9fd8', '#3face0', '#4fb9e8', '#63c5ee', '#79d0f3', '#90dbf7', '#aae6fa', '#c9f1fd'],
+      sea: '#1d7fb8', seaHi: '#7fdcf2', sand: '#f2dfa7', sandHi: '#e5cd8e',
+      walk: '#c9b8d8', walkLine: '#b3a2c4', water: '#2795cc', foam: '#e8fbff',
+      shade: 0, stars: false
+    },
+    dusk: {
+      sky: ['#1d0640', '#2a0a52', '#3b0f63', '#521372', '#6d1a7c', '#8c2075', '#a82a6b', '#c43a5e'],
+      sea: '#3b1157', seaHi: '#ff8c5a', sand: '#b98d84', sandHi: '#a67a72',
+      walk: '#6b4a86', walkLine: '#5a3b74', water: '#471a63', foam: '#ffb08a',
+      shade: 0.30, stars: true
+    },
+    night: {
+      sky: ['#07011a', '#0d0221', '#120430', '#1a0640', '#22084d', '#2b0a5c', '#340d68', '#3d1070'],
+      sea: '#140736', seaHi: '#ff2975', sand: '#5a4a72', sandHi: '#4c3d63',
+      walk: '#332052', walkLine: '#281845', water: '#1a0a3d', foam: '#6a5aa0',
+      shade: 0.5, stars: true
+    }
+  };
+
+  // ---------- sprite helpers ----------
+  function drawSprite(art, pal, x, y, flip) {
+    x = Math.round(x); y = Math.round(y);
+    var wpx = art[0].length;
+    for (var j = 0; j < art.length; j++) {
+      var row = art[j];
+      for (var i = 0; i < wpx; i++) {
+        var ch = row.charAt(flip ? wpx - 1 - i : i);
+        if (ch === '.' || ch === '') continue;
+        ctx.fillStyle = pal[ch] || '#f0f';
+        ctx.fillRect(x + i, y + j, 1, 1);
+      }
+    }
+  }
+  function txt(s, x, y, color, align, font) {
+    ctx.font = font || '8px monospace';
+    ctx.textAlign = align || 'left';
+    ctx.fillStyle = color || PAL.W;
+    ctx.fillText(s, Math.round(x), Math.round(y));
+  }
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // ---------- people sprites (12x18, bitizen-style: outlined, big head, squat body) ----------
+  var HUM_IDLE = [
+    '...KKKKK....',
+    '..KSSSSSK...',
+    '.KSSSSSSSK..',
+    '.KSESSSESK..',
+    '.KSSSSSSSK..',
+    '.KSSSSSSSK..',
+    '..KSSSSSK...',
+    '...KKKKK....',
+    '..KTTTTTK...',
+    '.KSTTTTTSK..',
+    '.KSTTTTTSK..',
+    '.KSTTTTTSK..',
+    '..KTTTTTK...',
+    '..KLLKKLLK..',
+    '..KLLKKLLK..',
+    '..KLLKKLLK..',
+    '..KLLKKLLK..',
+    '..TTT..TTT..'
+  ];
+  var HUM_WALK1 = HUM_IDLE.slice(0, 13).concat([
+    '..KLLKKLLK..',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.TTT....TTT.'
+  ]);
+  var HUM_WALK2 = HUM_IDLE;
+  var HUM_DANCE = HUM_IDLE.slice(0, 8).concat([
+    'KSKTTTTTKSK.',
+    'KSKTTTTTKSK.',
+    '..KTTTTTK...',
+    '..KTTTTTK...',
+    '..KTTTTTK...',
+    '..KLLKKLLK..',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.KLLK..KLLK.',
+    '.TTT....TTT.'
+  ]);
+  function pal4(hair, skin, top, legs) {
+    return { H: hair, S: skin, T: top, L: legs, K: PAL.K, E: PAL.K, W: PAL.W };
+  }
+
+  // hair overlays, outlined to match the bitizen base, drawn over the head
+  var HAIRS = {
+    buzz: [
+      '..KHHHHHK...',
+      '.KHHHHHHHK..'
+    ],
+    spikes: [
+      '..H.H.H.H...',
+      '..KHHHHHK...',
+      '.KHHHHHHHK..'
+    ],
+    waves: [
+      '..KHHHHHK...',
+      '.KHHHHHHHK..',
+      'KHHHHHHHHHK.',
+      'KHK.....KHK.',
+      'KHK.....KHK.',
+      '.HH......HH.',
+      '..H......H..'
+    ],
+    mohawk: [
+      '....KHHK....',
+      '....KHHK....',
+      '...KHHHHK...'
+    ],
+    perm: [
+      '.KHHHHHHHK..',
+      'KHHHHHHHHHK.',
+      'KHHHHHHHHHK.',
+      'KHH.....HHK.',
+      '.HH......HH.'
+    ],
+    fade: [
+      '..KHHHHHK...',
+      '..KHHHHHK...'
+    ],
+    rows: [
+      '..KHKHKHK...',
+      '.KHKHKHKHK..',
+      '.KHKHKHKHK..',
+      '.KH.....HK..'
+    ]
+  };
+  var HAIRCUTS = [
+    { id: 'buzz',   name: 'FRESH BUZZ',   price: 10, style: 0 },
+    { id: 'spikes', name: 'SALT SPIKES',  price: 15, style: 1 },
+    { id: 'waves',  name: 'OCEAN WAVES',  price: 15, style: 1 },
+    { id: 'mohawk', name: 'FLAME MOHAWK', price: 40, style: 2, shop: 'salon', color: '#ff2975' },
+    { id: 'perm',   name: 'HOLO PERM',    price: 70, style: 3, shop: 'salon', color: '#29ffe3' },
+    { id: 'fade',   name: 'FRESH FADE',   price: 30, style: 2, shop: 'barber' },
+    { id: 'rows',   name: 'CROWN ROWS',   price: 35, style: 2, shop: 'barber' }
+  ];
+  var SKINS = ['#e8b88a', '#c98a5b', '#8a5a3b'];
+  var HAIRCOLS = ['#1b1b29', '#8a4b2a', '#ffd319', '#ff2975'];
+  function haircutById(id) {
+    for (var i = 0; i < HAIRCUTS.length; i++) if (HAIRCUTS[i].id === id) return HAIRCUTS[i];
+    return HAIRCUTS[0];
+  }
+
+  var OUTFITS = [
+    { id: 'tee',   name: 'WHITE TEE',  price: 0,  style: 0, top: '#f2f2f2', legs: '#2fa3c9' },
+    { id: 'coral', name: 'CORAL SET',  price: 25, style: 1, top: '#ff7f6e', legs: '#f2e6c8' },
+    { id: 'cyan',  name: 'CYAN WAVE',  price: 45, style: 2, top: '#29ffe3', legs: '#f8f8f8' },
+    { id: 'gold',  name: 'GOLD FLAME', price: 80, style: 3, top: '#ffd319', legs: '#8c1eff' }
+  ];
+  function outfitById(id) {
+    for (var i = 0; i < OUTFITS.length; i++) if (OUTFITS[i].id === id) return OUTFITS[i];
+    return OUTFITS[0];
+  }
+
+  // ---------- props ----------
+  var ARCADE = [
+    '.KKKKKKKKKKK.',
+    'KKUUUUUUUUUKK',
+    'KUPPPPPPPPPUK',
+    'KUKKKKKKKKKUK',
+    'KUKCCCCCCCKUK',
+    'KUKCOYYOCCKUK',
+    'KUKCPPPPCCKUK',
+    'KUKKKKKKKKKUK',
+    'KUUUUUUUUUUUK',
+    'KUYY.....YYUK',
+    'KUUUUUUUUUUUK',
+    'KUUUUUUUUUUUK',
+    'KKUUUUUUUUUKK',
+    '.KUUUUUUUUUK.',
+    '.KKKKKKKKKKK.',
+    '.KK.......KK.',
+    '.KK.......KK.'
+  ];
+  var BED = [
+    'KKK.....................',
+    'KWKKKKKKKKKKKKKKKKKKKKKK',
+    'KWWWWKPPPPPPPPPPPPPPPPPK',
+    'KWWWWKPPPPPPPPPPPPPPPPPK',
+    'KWWWWKDPDPDPDPDPDPDPDPDK',
+    'KKKKKKKKKKKKKKKKKKKKKKKK',
+    'KG....................GK',
+    'KG....................GK'
+  ];
+  var TOWEL = [
+    'PPWWPPWWPPWWPP',
+    'PPWWPPWWPPWWPP',
+    'PPWWPPWWPPWWPP'
+  ];
+  var ICON_BURGER = [
+    '..KKKKKK..',
+    '.KYYYYYYK.',
+    'KYYYYYYYYK',
+    'KRRRRRRRRK',
+    'KGGGGGGGGK',
+    'KYYYYYYYYK',
+    '.KKKKKKKK.'
+  ];
+  var ICON_FRIES = [
+    '.K.KK.K...',
+    '.KYKYKYK..',
+    '.KYKYKYK..',
+    'KRRRRRRRK.',
+    'KRRWWRRRK.',
+    'KRRRRRRRK.',
+    '.KKKKKKK..'
+  ];
+  var ICON_SHAKE = [
+    '....KW....',
+    '....KW....',
+    '..KKKKKK..',
+    '..KPWPWK..',
+    '..KWPWPK..',
+    '...KPWK...',
+    '...KKKK...'
+  ];
+  var ICON_PAL = { K: PAL.K, Y: PAL.Y, R: '#c9302f', G: '#3fae5a', W: PAL.W, P: PAL.P, C: PAL.C };
+
+  // ---------- audio ----------
+  var AC = null, muted = false;
+  var music = { name: 'none', step: 0, nextT: 0 };
+  function initAudio() {
+    if (!AC) {
+      try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; }
+    }
+    if (AC && AC.state === 'suspended') AC.resume();
+    if (AC) music.nextT = Math.max(music.nextT, AC.currentTime + 0.05);
+  }
+  function tone(freq, dur, type, vol, slideTo, when) {
+    if (!AC || muted || !freq) return;
+    var t0 = when || AC.currentTime;
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t0);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    o.connect(g); g.connect(AC.destination);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  var sfx = {
+    blip:  function () { tone(660, 0.05, 'square', 0.04); },
+    coin:  function () { tone(988, 0.06, 'square', 0.05); tone(1319, 0.1, 'square', 0.05, null, AC ? AC.currentTime + 0.06 : 0); },
+    door:  function () { tone(220, 0.12, 'triangle', 0.07, 110); },
+    err:   function () { tone(150, 0.15, 'sawtooth', 0.06, 90); },
+    ding:  function () { tone(1046, 0.1, 'square', 0.05); },
+    hit:   function () { tone(523, 0.06, 'square', 0.06); tone(659, 0.08, 'square', 0.05, null, AC ? AC.currentTime + 0.05 : 0); },
+    miss:  function () { tone(170, 0.2, 'sawtooth', 0.07, 90); },
+    heart: function () { tone(784, 0.08, 'triangle', 0.06); tone(988, 0.14, 'triangle', 0.06, null, AC ? AC.currentTime + 0.08 : 0); },
+    sleep: function () { tone(392, 0.3, 'triangle', 0.05, 196); },
+    jump:  function () { tone(200, 0.15, 'square', 0.06, 520); },
+    pick:  function () { tone(880, 0.07, 'square', 0.05); tone(1318, 0.12, 'square', 0.05, null, AC ? AC.currentTime + 0.07 : 0); },
+    crash: function () { tone(300, 0.5, 'sawtooth', 0.12, 40); tone(160, 0.6, 'square', 0.08, 30); }
+  };
+  var BASS = [55, 55, 65.4, 55, 82.4, 55, 49, 65.4];
+  var CHILL = [220, 0, 277.2, 329.6, 0, 277.2, 440, 329.6];
+  var CLUBB = [110, 110, 130.8, 110, 164.8, 110, 98, 130.8];
+  var ARP = [440, 554.4, 659.3, 880];
+  function setMusic(name) {
+    if (music.name === name) return;
+    music.name = name; music.step = 0;
+    if (AC) music.nextT = AC.currentTime + 0.05;
+  }
+  function scheduleMusic() {
+    if (!AC || muted || music.name === 'none') return;
+    var stepDur = music.name === 'club' ? 0.15 : (music.name === 'chill' ? 0.3 : 0.21);
+    while (music.nextT < AC.currentTime + 0.15) {
+      var s = music.step % 8, t = music.nextT;
+      if (music.name === 'chill') {
+        tone(CHILL[s], 0.24, 'triangle', 0.045, null, t);
+      } else if (music.name === 'synth') {
+        tone(BASS[s], 0.18, 'triangle', 0.09, null, t);
+        if (s % 2 === 0) tone(4000, 0.03, 'square', 0.012, null, t);
+      } else if (music.name === 'club') {
+        tone(CLUBB[s], 0.13, 'triangle', 0.1, null, t);
+        tone(5000, 0.02, 'square', 0.015, null, t);
+        if (s % 2 === 1) tone(ARP[(music.step >> 1) % 4], 0.1, 'square', 0.03, null, t);
+      }
+      music.step++;
+      music.nextT += stepDur;
+    }
+  }
+
+  // ---------- game state ----------
+  var G = {
+    mode: 'title',
+    day: 1, minF: 9 * 60,
+    district: 'ocean',
+    cash: 40, energy: 100, hygiene: 100, rep: 0, fit: 0,
+    outfit: 'tee', outfits: ['tee'],
+    skin: SKINS[0], hairCol: HAIRCOLS[0], hair: 'spikes',
+    smoothies: 0, tapes: 0,
+    rel: {}, steadyWith: null,
+    rumors: [], feed: [], pendingDate: null,
+    decor: [],
+    npcLove: { 'bianca|rico': { v: 30, dating: false }, 'kai|sofia': { v: 20, dating: false }, 'dj|luna': { v: 25, dating: false } },
+    hiRunner: 0,
+    flags: {}
+  };
+  var hang = null; // ephemeral: {a, b, c, until, label} — two NPCs hanging out together
+  try { G.hiRunner = parseInt(localStorage.getItem('miamiNightsHi') || '0', 10) || 0; } catch (e) {}
+
+  // player position in the diagonal grid: x = avenue axis (c), y = across axis (r)
+  var player = { x: 6, y: 3.7, f: 1, moving: false, anim: 0, tap: null };
+  var frame = 0, toast = null, dlg = null, menu = null, titleIdx = 0, hasSave = false;
+  var sleepT = -1, saveTick = 0;
+
+  function hour() { return Math.floor(G.minF / 60) % 24; }
+  function phase() {
+    var h = hour();
+    if (h >= 7 && h < 17) return 'day';
+    if ((h >= 17 && h < 20) || (h >= 5 && h < 7)) return 'dusk';
+    return 'night';
+  }
+  function clubOpen() { var h = hour(); return h >= 20 || h < 4; }
+  function styleStat() { return outfitById(G.outfit).style; }
+  function coolStat() { return outfitById(G.outfit).style + haircutById(G.hair).style; }
+  function hairColor() {
+    var hc = haircutById(G.hair);
+    return hc.color || G.hairCol;
+  }
+  function clockStr() {
+    var h = hour(), m = Math.floor(G.minF % 60);
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  // ---------- the week has a rhythm ----------
+  var DOW = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+  function dayName(d) { return DOW[(d - 1) % 7]; }
+  function eventFor(d) {
+    var w = (d - 1) % 7;
+    if (w === 2) return { key: 'wed', name: 'BURGER WEDNESDAY', desc: 'Diner food half price all day' };
+    if (w === 4 || w === 5) return { key: 'club', name: 'CLUB NIGHT', desc: 'Everyone at Flamingo. 2x dance rewards' };
+    if (w === 6) return { key: 'beach', name: 'BEACH DAY', desc: 'Whole strip on the sand, 12-5. Bonus vibes' };
+    return null;
+  }
+  function isClubNight() { var e = eventFor(G.day); return !!(e && e.key === 'club'); }
+  function isRainy(d) { return d >= 2 && mulberry32(d * 131 + 7)() < 0.22; }
+  function isBeachDay() {
+    var e = eventFor(G.day), h = hour();
+    return !!(e && e.key === 'beach' && h >= 12 && h < 17 && !isRainy(G.day));
+  }
+  function foodFactor() { var e = eventFor(G.day); return e && e.key === 'wed' ? 0.5 : 1; }
+  // ---------- the characters love each other too ----------
+  function pairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+  function loveOf(a, b) {
+    var k = pairKey(a, b);
+    if (!G.npcLove[k]) G.npcLove[k] = { v: 0, dating: false };
+    return G.npcLove[k];
+  }
+  function npcPartner(id) {
+    for (var k in G.npcLove) {
+      if (!G.npcLove[k].dating) continue;
+      var pr = k.split('|');
+      if (pr[0] === id) return pr[1];
+      if (pr[1] === id) return pr[0];
+    }
+    return null;
+  }
+  function onNewDay() {
+    // couples sometimes combust on their own
+    for (var k in G.npcLove) {
+      var L = G.npcLove[k];
+      if (L.dating && Math.random() < 0.08) {
+        L.dating = false; L.v = 25;
+        var pr = k.split('|');
+        post('STRIP WATCH', NPCS[pr[0]].name + ' + ' + NPCS[pr[1]].name + ' are DONE. The strip mourns.');
+      }
+    }
+    var ev = eventFor(G.day);
+    if (isRainy(G.day)) {
+      showToast('Rain on the strip today.' + (ev && ev.key === 'beach' ? ' BEACH DAY is off.' : ''));
+    } else if (ev) {
+      showToast('TODAY: ' + ev.name + '!');
+    } else {
+      showToast('A brand new day on the strip!');
+    }
+  }
+  function showToast(t) { toast = { t: t, life: 150 }; }
+  function rel(id) {
+    if (!G.rel[id]) G.rel[id] = { v: 0, steady: false, cool: {}, li: 0 };
+    var r = G.rel[id];
+    if (!r.known) r.known = [];
+    return r;
+  }
+  function relTier(id) {
+    var r = rel(id);
+    if (r.steady) return 4;
+    if (r.v >= 60) return 3;
+    if (r.v >= 40) return 2;
+    if (r.v >= 20) return 1;
+    return 0;
+  }
+  var TIER_NAMES = ['STRANGER', 'ACQUAINTANCE', 'FRIEND', 'CRUSH', 'FLAME'];
+  function bumpRel(id, d) {
+    var r = rel(id), before = Math.floor(r.v / 20);
+    r.v = Math.max(0, Math.min(100, r.v + d));
+    var after = Math.floor(r.v / 20);
+    if (after > before) { G.rep += (after - before); }
+  }
+
+  // ---------- the strip talks: witnesses, rumors, and the Chirp feed ----------
+  function nowMin() { return G.day * 1440 + G.minF; }
+  function post(who, text) {
+    G.feed.push({ who: who, text: text, day: G.day, t: clockStr() });
+    if (G.feed.length > 12) G.feed.shift();
+  }
+  function witness(kind, withId) {
+    var scene = G.mode === 'room' || G.mode === 'dance' || G.mode === 'date' ? ROOM : 'world';
+    var kb = {}, any = false;
+    var ids = npcsIn(scene);
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      if (id === withId) continue;
+      if (scene === 'world') {
+        if ((npcState[id].dist || 'ocean') !== G.district) continue;
+        var dxs = isoX(player.x, player.y) - isoX(npcState[id].x, npcState[id].y);
+        if (Math.abs(dxs) > 130) continue; // too far to see
+      }
+      kb[id] = 1; any = true;
+    }
+    if (!any && kind !== 'steady' && kind !== 'breakup') return; // no witnesses, no rumor
+    var r = { k: kind, w: withId, kb: kb, pr: {}, posted: false, day: G.day };
+    G.rumors.push(r);
+    if (G.rumors.length > 20) G.rumors.shift();
+    if (kind === 'steady' || kind === 'breakup') { r.posted = true; postRumor(r); }
+  }
+  function postRumor(r) {
+    var W2 = NPCS[r.w].name;
+    var knowers = Object.keys(r.kb);
+    var who = knowers.length ? NPCS[knowers[Math.floor(Math.random() * knowers.length)]].name : 'STRIP WATCH';
+    var texts = {
+      flirt: 'Spotted: YOU + ' + W2 + ' getting flirty on the strip',
+      dance: 'YOU and ' + W2 + ' TORE UP the Flamingo floor',
+      volley: 'YOU went OFF at beach volleyball. ' + W2 + ' can confirm.',
+      date: 'Date night alert: YOU x ' + W2,
+      steady: 'IT\'S OFFICIAL: YOU + ' + W2 + ' <3',
+      breakup: W2 + ' is single again. Drama on the strip.'
+    };
+    post(who, texts[r.k] || 'Something happened. Probably.');
+  }
+  var lastSpread = 0, lastAmbient = 0;
+  function spreadRumors() {
+    // self-heal if the clock ever moved backwards (e.g. loading an older save)
+    if (lastSpread > nowMin()) lastSpread = 0;
+    if (lastAmbient > nowMin()) lastAmbient = 0;
+    if (hang && hang.until - nowMin() > 240) hang = null;
+    // every ~30 game-min NPCs sharing a scene swap what they know; some of it leaks to Chirp
+    if (nowMin() - lastSpread < 30) return;
+    lastSpread = nowMin();
+    var scenes = {};
+    for (var id in NPCS) {
+      var sc = npcState[id].scene;
+      if (!sc) continue;
+      if (sc === 'world') sc = 'w:' + (npcState[id].dist || 'ocean');
+      (scenes[sc] = scenes[sc] || []).push(id);
+    }
+    for (var s in scenes) {
+      var group = scenes[s];
+      if (group.length < 2) continue;
+      for (var ri = 0; ri < G.rumors.length; ri++) {
+        var r = G.rumors[ri];
+        var oneKnows = group.some(function (g) { return r.kb[g]; });
+        if (oneKnows) group.forEach(function (g) { if (g !== r.w) r.kb[g] = 1; });
+      }
+    }
+    for (var rj = 0; rj < G.rumors.length; rj++) {
+      var r2 = G.rumors[rj];
+      if (!r2.posted && Object.keys(r2.kb).length >= 1 && Math.random() < 0.35) {
+        r2.posted = true; postRumor(r2);
+      }
+    }
+    // NPC hangouts: the strip has a life without you
+    if (hang && nowMin() > hang.until) hang = null;
+    if (!hang && Math.random() < 0.3) {
+      var hangDist = null, wanderers = [];
+      for (var wid in NPCS) {
+        if (npcState[wid].scene !== 'world') continue;
+        if (!hangDist) hangDist = npcState[wid].dist || 'ocean';
+        if ((npcState[wid].dist || 'ocean') === hangDist) wanderers.push(wid);
+      }
+      if (wanderers.length >= 2) {
+        var a = wanderers[Math.floor(Math.random() * wanderers.length)], b = a;
+        // dating couples find each other first, then seeded pairs
+        for (var wj = 0; wj < wanderers.length && b === a; wj++) {
+          var pd = npcPartner(wanderers[wj]);
+          if (pd && wanderers.indexOf(pd) >= 0) { a = wanderers[wj]; b = pd; }
+        }
+        if (b === a) {
+          for (var wi = 0; wi < wanderers.length; wi++) {
+            var cand = wanderers[wi], sa = NPC_META[a].seed;
+            if (cand !== a && (sa.crush === cand || sa.ex === cand || sa.friend === cand)) { b = cand; break; }
+          }
+        }
+        if (b === a) b = wanderers[(wanderers.indexOf(a) + 1) % wanderers.length];
+        if (b !== a) {
+          hang = { a: a, b: b, dist: hangDist, c: 6 + Math.random() * 24, until: nowMin() + 120 };
+          var A = NPCS[a].name, B = NPCS[b].name, sd2 = NPC_META[a].seed;
+          var L = loveOf(a, b);
+          L.v = Math.min(100, L.v + 8);
+          if (L.v >= 60 && !L.dating && Math.random() < 0.5) {
+            L.dating = true;
+            post('STRIP WATCH', 'IT\'S OFFICIAL: ' + A + ' + ' + B + ' <3');
+          } else {
+            var htext = L.dating ? A + ' + ' + B + ' being disgustingly cute again.' :
+              (sd2.ex === b ? A + ' + ' + B + ' spotted together. EXES ALERT.' :
+                (sd2.crush === b ? A + ' orbiting ' + B + ' again. Someone tell them.' :
+                  (sd2.friend === b ? A + ' x ' + B + ' plotting something loud.' :
+                    A + ' and ' + B + ' holding down the boardwalk.')));
+            if (Math.random() < 0.6) post('STRIP WATCH', htext);
+          }
+        }
+      }
+    }
+    // ambient strip chatter every ~6h
+    if (nowMin() - lastAmbient > 360) {
+      lastAmbient = nowMin();
+      var amb = [
+        ['DJ NEON', 'Tonight\'s set is ILLEGAL. Come get arrested.'],
+        ['LUNA', 'New drop at Star Boutique. Your closet is crying.'],
+        ['MARCO', 'Pie of the day: yes.'],
+        ['KAI', 'Waves: mid. Vibes: immaculate.'],
+        ['SOFIA', 'Ran the strip twice. Your move.'],
+        ['RICO', 'Lost a wheel bearing. Found myself.']
+      ];
+      var pk = amb[Math.floor(Math.random() * amb.length)];
+      post(pk[0], pk[1]);
+    }
+  }
+  // returns a dialog interception if this NPC has heard something about you
+  function heardSomething(id) {
+    for (var i = 0; i < G.rumors.length; i++) {
+      var r = G.rumors[i];
+      if (!r.kb[id] || r.pr[id] || r.w === id) continue;
+      r.pr[id] = 1;
+      var W2 = NPCS[r.w].name, me = NPCS[id], meta = NPC_META[id];
+      var jealousKind = r.k === 'flirt' || r.k === 'date' || r.k === 'dance' || r.k === 'steady';
+      if (G.steadyWith === id && (r.k === 'flirt' || r.k === 'date')) {
+        // caught cheating: it's over
+        rel(id).v = Math.max(0, rel(id).v - 25);
+        rel(id).steady = false; G.steadyWith = null; G.rep = Math.max(0, G.rep - 3);
+        witness('breakup', id);
+        npcSay(id, ['You and ' + W2 + '. Everyone saw it.', 'We\'re done. Enjoy the strip.'], 0);
+        return true;
+      }
+      if (jealousKind && rel(id).v >= 60) {
+        npcSay(id, ['So... you and ' + W2 + '?', 'That\'s what we\'re doing? Noted.'], -8);
+        return true;
+      }
+      if (meta.seed.crush === r.w && r.k === 'flirt') {
+        npcSay(id, [W2 + '? Really?', '...I liked them first. Whatever.'], -5);
+        return true;
+      }
+      if (meta.seed.ex === r.w && jealousKind) {
+        npcSay(id, ['Heard about you and ' + W2 + '.', 'Good luck. They never text back.'], 0);
+        return true;
+      }
+      if (rel(id).v >= 20 && jealousKind && Math.random() < 0.5) {
+        npcSay(id, ['Heard about you and ' + W2 + '. 👀', 'The strip talks, baby.'], 0);
+        return true;
+      }
+      // not interesting to them; swallowed silently
+    }
+    return false;
+  }
+  // likes discovery: chatting sometimes reveals what they love
+  function maybeLearn(id) {
+    var r = rel(id), meta = NPC_META[id];
+    var keys = ['topic', 'food', 'vibe'].filter(function (k) { return r.known.indexOf(k) < 0; });
+    if (!keys.length || Math.random() > 0.45) return null;
+    var k = keys[Math.floor(Math.random() * keys.length)];
+    r.known.push(k);
+    var v = meta.likes[k];
+    return 'You learned: ' + NPCS[id].name + ' is into ' + (k === 'vibe' ? (v === 'hype' ? 'BIG ENERGY' : 'CHILL NIGHTS') : v) + '!';
+  }
+  // date scheduling
+  var VENUES = { diner: 'OCEAN DINER', beach: 'THE BEACH', club: 'CLUB FLAMINGO' };
+  var VENUE_COST = { diner: 15, beach: 0, club: 10 };
+  function scheduleDate(id, venue) {
+    G.pendingDate = { npc: id, venue: venue, until: nowMin() + 240, warned: false };
+    save();
+  }
+
+  // ---------- save / load ----------
+  function save() {
+    try {
+      localStorage.setItem('miamiNightsSave2', JSON.stringify({
+        day: G.day, minF: Math.floor(G.minF), cash: G.cash, energy: G.energy,
+        hygiene: G.hygiene, rep: G.rep,
+        outfit: G.outfit, outfits: G.outfits, smoothies: G.smoothies,
+        skin: G.skin, hairCol: G.hairCol, hair: G.hair,
+        rel: G.rel, steadyWith: G.steadyWith,
+        rumors: G.rumors.slice(-20), feed: G.feed.slice(-12), pendingDate: G.pendingDate,
+        decor: G.decor, npcLove: G.npcLove,
+        district: G.district, fit: G.fit, tapes: G.tapes,
+        hiRunner: G.hiRunner, flags: G.flags,
+        px: Math.round(player.x * 10) / 10, py: Math.round(player.y * 10) / 10
+      }));
+    } catch (e) {}
+  }
+  function loadSave() {
+    try {
+      var s = JSON.parse(localStorage.getItem('miamiNightsSave2') || 'null');
+      if (!s) return false;
+      G.day = s.day || 1; G.minF = s.minF || 540; G.cash = s.cash || 0;
+      G.energy = s.energy == null ? 100 : s.energy;
+      G.hygiene = s.hygiene == null ? 100 : s.hygiene; G.rep = s.rep || 0;
+      G.outfit = s.outfit || 'tee'; G.outfits = s.outfits || ['tee'];
+      G.smoothies = s.smoothies || 0;
+      G.skin = s.skin || SKINS[0]; G.hairCol = s.hairCol || HAIRCOLS[0]; G.hair = s.hair || 'spikes';
+      G.rel = s.rel || {}; G.steadyWith = s.steadyWith || null;
+      G.rumors = s.rumors || []; G.feed = s.feed || []; G.pendingDate = s.pendingDate || null;
+      G.decor = s.decor || [];
+      G.npcLove = s.npcLove || G.npcLove;
+      G.district = s.district || 'ocean'; G.fit = s.fit || 0; G.tapes = s.tapes || 0;
+      G.hiRunner = Math.max(G.hiRunner, s.hiRunner || 0); G.flags = s.flags || {};
+      player.x = s.px == null ? 6 : s.px; player.y = s.py == null ? 3.7 : s.py;
+      return true;
+    } catch (e) { return false; }
+  }
+  try { hasSave = !!localStorage.getItem('miamiNightsSave2'); } catch (e) {}
+
+  // ---------- world layout: a diagonal avenue in grid space ----------
+  // grid coords: c along the avenue, r across it. screen: sx=(c-r)*8, sy=(c+r)*4
+  var GRID_C = 36, TILE_HW = 16, TILE_HH = 8;
+  // walkable rows: 3.3 (sidewalk) .. 9.6 (waterline)
+  var R_WALK_MIN = 3.3, R_STREET = 4, R_PROM = 6, R_SAND = 7, R_WALK_MAX = 9.6;
+  function isoX(c, r) { return (c - r) * TILE_HW; }
+  function isoY(c, r) { return (c + r) * TILE_HH; }
+  // three districts, one diagonal city
+  var OCEAN_PALMS = [];
+  (function () {
+    for (var i = 0; i < 12; i++) OCEAN_PALMS.push({ c: 1.5 + i * 3.1, r: 6.5 });
+    OCEAN_PALMS.push({ c: 8, r: 8.6 }); OCEAN_PALMS.push({ c: 22, r: 8.8 }); OCEAN_PALMS.push({ c: 31, r: 8.5 });
+  })();
+  var DISTRICTS = {
+    ocean: {
+      name: 'OCEAN DRIVE', w: 36, style: 'beach', west: null, east: 'downtown', bus: 33.2,
+      buildings: [
+        { c0: 0.5, c1: 5.5,  h: 46, c1c: '#ff9fc0', c2c: '#d8759b', sign: 'PALM COURT',    signC: PAL.C, door: { c: 3,  room: 'apt',   label: 'HOME' } },
+        { c0: 6.5, c1: 11.5, h: 40, c1c: '#8fe8d8', c2c: '#5fbcac', sign: 'OCEAN DINER',   signC: PAL.Y, door: { c: 9,  room: 'diner', label: 'DINER' } },
+        { c0: 12.5, c1: 16.5, h: 38, c1c: '#ffb37f', c2c: '#d88a54', sign: 'VICE CUTS',    signC: PAL.C, door: { c: 14.5, room: 'salon', label: 'SALON' } },
+        { c0: 17.5, c1: 22.5, h: 42, c1c: '#cbaaff', c2c: '#9d7ad8', sign: 'STAR BOUTIQUE', signC: PAL.P, door: { c: 20, room: 'shop',  label: 'SHOP' } },
+        { c0: 23.5, c1: 29.5, h: 52, c1c: '#4a1668', c2c: '#320e4c', sign: 'CLUB FLAMINGO', signC: PAL.P, door: { c: 26.5, room: 'club',  label: 'CLUB' } },
+        { c0: 30.5, c1: 35.5, h: 42, c1c: '#ffe9a8', c2c: '#d8bc76', sign: 'HOTEL AVALON',  signC: PAL.C, door: null }
+      ],
+      palms: OCEAN_PALMS
+    },
+    downtown: {
+      name: 'DOWNTOWN', w: 34, style: 'city', west: 'ocean', east: 'palms', bus: 2,
+      buildings: [
+        { c0: 0.5, c1: 5.5,  h: 88, c1c: '#5a6b8a', c2c: '#3d4a63', sign: 'BANK TOWER',    signC: PAL.C, door: null },
+        { c0: 6.5, c1: 10.5, h: 58, c1c: '#c9524a', c2c: '#9e3d38', sign: 'PIZZA REY',     signC: PAL.Y, door: { c: 8.5, room: 'pizza', label: 'PIZZA' } },
+        { c0: 11.5, c1: 15.5, h: 68, c1c: '#4a8ab8', c2c: '#38688a', sign: 'FLEX GYM',     signC: PAL.P, door: { c: 13.5, room: 'gym', label: 'GYM' } },
+        { c0: 16.5, c1: 20.5, h: 62, c1c: '#8a5ab8', c2c: '#68448a', sign: 'VINYL VAULT',  signC: PAL.C, door: { c: 18.5, room: 'vinyl', label: 'RECORDS' } },
+        { c0: 21.5, c1: 26.5, h: 92, c1c: '#3d4a63', c2c: '#2b3448', sign: 'GRUB TOWER',   signC: PAL.Y, door: { c: 24, room: 'office', label: 'WORK' } },
+        { c0: 27.5, c1: 33.5, h: 54, c1c: '#7a8a9e', c2c: '#5a6878', sign: 'METRO CENTRAL', signC: PAL.C, door: { c: 30.5, act: 'travel', label: 'METRO' } }
+      ],
+      palms: [{ c: 6, r: 6.5 }, { c: 16, r: 6.5 }, { c: 27, r: 6.5 }]
+    },
+    palms: {
+      name: 'THE PALMS', w: 32, style: 'hood', west: 'downtown', east: null, bus: 29.5,
+      buildings: [
+        { c0: 0.5, c1: 4.5,  h: 34, c1c: '#d8b06a', c2c: '#b08948', sign: 'COURTSIDE MKT', signC: PAL.C, door: { c: 2.5, room: 'market', label: 'MARKET' } },
+        { c0: 5.5, c1: 9.5,  h: 32, c1c: '#c96a4a', c2c: '#a34e33', sign: 'MAMA ROSA\'S',  signC: PAL.Y, door: { c: 7.5, room: 'mama', label: 'KITCHEN' } },
+        { c0: 10.5, c1: 13.5, h: 36, c1c: '#4aa86a', c2c: '#37804f', sign: 'CUT & CROWN',  signC: PAL.P, door: { c: 12, room: 'barber', label: 'BARBER' } },
+        { c0: 14.5, c1: 19.5, h: 30, c1c: '#b8788a', c2c: '#8a5866', sign: 'PALM ROW',     signC: PAL.C, door: null, mural: true },
+        { c0: 20.5, c1: 25.5, h: 32, c1c: '#7a9ab8', c2c: '#5a768a', sign: 'SUNSET UNITS', signC: PAL.Y, door: null, mural: true },
+        { c0: 26.5, c1: 31.5, h: 34, c1c: '#c9b04a', c2c: '#9e8a38', sign: 'ROW HOUSES',   signC: PAL.P, door: null }
+      ],
+      palms: [{ c: 3, r: 6.4 }, { c: 15, r: 8.8 }, { c: 25, r: 6.6 }, { c: 30, r: 8.5 }],
+      court: { c: 20, r: 8.3 }
+    }
+  };
+  function DIST() { return DISTRICTS[G.district]; }
+  var TOWEL_SPOT = { c: 12, r: 8.4 };
+  var TOWER_SPOT = { c: 27, r: 8.2 };
+  function walkAcross(id, fromEast) {
+    G.district = id;
+    player.x = fromEast ? DISTRICTS[id].w - 1.2 : 1.2;
+    player.y = Math.max(R_WALK_MIN, Math.min(R_WALK_MAX, player.y));
+    G.minF += 10;
+    player.tap = null;
+    showToast(DISTRICTS[id].name);
+    sfx.door(); save();
+  }
+  function openTravelMenu() {
+    var items = [];
+    Object.keys(DISTRICTS).forEach(function (id) {
+      if (id === G.district) return;
+      items.push({ label: DISTRICTS[id].name, right: '$2', fn: function () {
+        if (G.cash < 2) { showToast('Fare is $2!'); sfx.err(); return; }
+        G.cash -= 2; menu = null;
+        G.district = id;
+        player.x = DISTRICTS[id].w / 2; player.y = 4.5;
+        G.minF += 15;
+        showToast('Now entering ' + DISTRICTS[id].name);
+        sfx.door(); save();
+      } });
+    });
+    items.push({ label: 'STAY PUT', right: '', fn: function () { menu = null; } });
+    menu = { title: 'WHERE TO?', items: items, idx: 0 };
+  }
+
+  // distant skyline (visible above roofs, in gaps, and over the beach)
+  function makeSkyline(seed, minH, maxH) {
+    var r = mulberry32(seed), b = [], x = 0;
+    while (x < 500) {
+      var bw = 10 + Math.floor(r() * 14), bh = minH + Math.floor(r() * (maxH - minH));
+      b.push({ x: x, w: bw, h: bh });
+      x += bw + 1 + Math.floor(r() * 5);
+    }
+    return b;
+  }
+  var SKYLINE = makeSkyline(11, 8, 26);
+
+  // ---------- NPCs: everyone on the strip is a real relationship ----------
+  // world coords are grid (c across min..max at row r); room coords are screen px
+  var NPCS = {
+    rico: {
+      name: 'RICO', hairArt: 'spikes', hair: '#1b1b29', skin: '#c98a5b', top: '#29ffe3', legs: '#1b1b29',
+      where: function (h) {
+        if (h >= 9 && h < 20) return { scene: 'world', min: 2, max: 22, r: 6.2 };
+        if (h >= 20) return { scene: 'club', x: 250, y: 150, dance: true };
+        return null;
+      },
+      lines: [
+        ['Yo! New face on the strip. I\'m Rico.', 'I basically live on these wheels.'],
+        ['You again! The strip\'s better with you on it.', 'The diner pays cash for lunch shifts.'],
+        ['We\'re a duo now. That\'s just facts.', 'Bianca reads at the beach. Luna judges fits.'],
+        ['My heart does a kickflip when you show up.', 'Race you to the pier. Loser buys smoothies.'],
+        ['My favorite person on planet beach.', 'Stay close tonight, yeah?']
+      ],
+      flirtYes: ['Smooth! Okay, you got me blushing.', 'Careful, I might roll into a lamppost.'],
+      flirtNo: ['Ha! Nice try, speed bump.', 'Buy a better fit first, then we talk.']
+    },
+    sofia: {
+      name: 'SOFIA', hairArt: 'waves', hair: '#8a4b2a', skin: '#e8b88a', top: '#ffd319', legs: '#ff2975',
+      where: function (h) {
+        if (h >= 7 && h < 19) return { scene: 'world', min: 4, max: 32, r: 4.6, fast: true };
+        if (h >= 20) return { scene: 'club', x: 70, y: 148 };
+        return null;
+      },
+      lines: [
+        ['Can\'t stop, cardio! ...Okay, one minute. Sofia.', 'I run this avenue. Literally.'],
+        ['Hey, strip buddy! Keep pace with me sometime.', 'Hydrate or evaporate, that\'s my rule.'],
+        ['You\'re my favorite excuse to take a break.', 'The gym is a scam. The beach is free.'],
+        ['Running past your place is not an accident.', 'You make my heart rate weird. In a good way.'],
+        ['Finish line\'s wherever you\'re standing.', 'Morning runs together. Non-negotiable.']
+      ],
+      flirtYes: ['Wow. Okay. New personal best, my pulse.', 'Say that again at the club tonight.'],
+      flirtNo: ['That line needs more training.', 'Shower first, champ. Then flirt.']
+    },
+    kai: {
+      name: 'KAI', hairArt: 'perm', hair: '#ffd319', skin: '#b87a4a', top: '#f8f8f8', legs: '#2fa3c9',
+      where: function (h) {
+        if (h >= 8 && h < 19) return { scene: 'world', min: 14, max: 32, r: 8.2 };
+        if (h >= 19) return { scene: 'world', min: 18, max: 32, r: 6.3 };
+        return null;
+      },
+      lines: [
+        ['Waves were rude today. I\'m Kai, by the way.', 'The ocean doesn\'t care about your plans. Respect.'],
+        ['Sun\'s out, doubts out. Good to see you.', 'I named my surfboard Brenda. Don\'t ask.'],
+        ['You get it. Most people don\'t get it.', 'Sunset sesh later. You should watch.'],
+        ['The tide brought you again. I checked. It\'s fate.', 'I\'d teach you to surf for free. Only you.'],
+        ['Best thing on this beach, and I\'ve seen dolphins.', 'Stick around till the stars show up.']
+      ],
+      flirtYes: ['Whoa. That hit like a clean barrel.', 'Brenda approves. That\'s huge.'],
+      flirtNo: ['Wipeout, dude. Total wipeout.', 'The vibe\'s off. Paddle back later.']
+    },
+    bianca: {
+      name: 'BIANCA', hairArt: 'waves', hair: '#3b1157', skin: '#8a5a3b', top: '#ff2975', legs: '#f8f8f8',
+      where: function (h) {
+        if (h >= 10 && h < 17) return { scene: 'world', min: 3, max: 12, r: 8.4 };
+        if (h >= 20 || h < 4) return { scene: 'club', x: 210, y: 152, dance: true };
+        return null;
+      },
+      lines: [
+        ['Shh, plot twist coming... okay, hi. Bianca.', 'I read here every day. Ocean does the rest.'],
+        ['Oh hey, you! Pull up some sand.', 'The boutique? Luna\'s. Dangerous for wallets.'],
+        ['I dog-eared a page for you. Metaphorically.', 'If you see me dance tonight, you saw nothing.'],
+        ['You keep showing up in my margins.', 'Dance with me tonight and I\'ll deny nothing.'],
+        ['My favorite chapter is whoever you are.', 'One day I\'ll write us into a book.']
+      ],
+      flirtYes: ['That\'s... going straight into my notebook.', 'Bold. Keep exactly that energy.'],
+      flirtNo: ['I\'ve read better lines in cereal ads.', 'Try again when you smell like sunscreen, not effort.']
+    },
+    marco: {
+      name: 'MARCO', hairArt: 'buzz', hair: '#5a5a75', skin: '#e8b88a', top: '#f8f8f8', legs: '#2f4a8a',
+      where: function () { return { scene: 'diner', x: 96, y: 128 }; },
+      lines: [
+        ['Welcome to Ocean Diner!', 'Need cash? Work a shift, ask at the counter.'],
+        ['My favorite customer returns!', 'Secret ingredient? Butter. Always butter.'],
+        ['You hustle hard, kid. I respect that.', 'Sit anywhere. Best seat\'s wherever you are.'],
+        ['I burned a pancake thinking about you.', 'The griddle\'s jealous of the attention you get.'],
+        ['Family. You\'re family now.', 'One day this place is half yours. Ish.']
+      ],
+      flirtYes: ['Ha! You\'re sweeter than the pie case.', 'Flatter me more, I\'ll drop the spatula.'],
+      flirtNo: ['Kid, I\'ve heard every line since 1979.', 'That one\'s stale. Like Tuesday\'s bread.']
+    },
+    luna: {
+      name: 'LUNA', hairArt: 'mohawk', hair: '#ffd319', skin: '#d8a06a', top: '#8c1eff', legs: '#0a0014',
+      where: function () { return { scene: 'shop', x: 240, y: 130 }; },
+      lines: [
+        ['Star Boutique. If it doesn\'t glow, it goes.', 'That outfit... we can fix that, honey.'],
+        ['Back again! Fashion is a lifestyle.', 'Style opens doors words can\'t.'],
+        ['You\'re developing taste. I\'m emotional.', 'The club crowd notices a good fit.'],
+        ['I design better when you\'re in the shop.', 'You\'d model my next collection. Obviously.'],
+        ['My muse. My literal muse.', 'The collection is named after you now. Decided.']
+      ],
+      flirtYes: ['Darling! Flirting AND dressed well? Dangerous.', 'Keep talking. I\'m redesigning my heart.'],
+      flirtNo: ['No. Not in that outfit.', 'Come back when your hair has an opinion.']
+    },
+    dj: {
+      name: 'DJ NEON', hairArt: 'mohawk', hair: '#ff2975', skin: '#b87a4a', top: '#0a0014', legs: '#29ffe3',
+      where: function (h) { return (h >= 20 || h < 4) ? { scene: 'club', x: 160, y: 118 } : null; },
+      lines: [
+        ['Welcome to Flamingo. I run the frequencies.', 'The arcade in the corner eats quarters and egos.'],
+        ['My favorite dancer walks in!', 'Tonight\'s set is pure 1986.'],
+        ['You\'ve got rhythm in your walk. I noticed.', 'Beat that arcade score yet? Machine\'s undefeated.'],
+        ['I drop a track when you walk in. Your track.', 'The floor misses you between songs.'],
+        ['LEGEND. ON. THE. FLOOR.', 'After close, the best set is just for you.']
+      ],
+      flirtYes: ['That line? Certified platinum.', 'You just remixed my whole night.'],
+      flirtNo: ['Off-beat, friend. Way off-beat.', 'The bass dropped. So did that line.']
+    },
+    dre: {
+      name: 'DRE', hairArt: 'fade', hair: '#1b1b29', skin: '#8a5a3b', top: '#c9302f', legs: '#1b1b29',
+      where: function (h) {
+        if (h >= 10 && h < 20) return { scene: 'world', dist: 'palms', min: 16, max: 24, r: 7.6 };
+        if (h >= 20) return { scene: 'world', dist: 'palms', min: 8, max: 28, r: 6.2 };
+        return null;
+      },
+      lines: [
+        ['You lost? ...Nah, I\'m playing. I\'m Dre.', 'This court raised me.'],
+        ['Back in the Palms! Respect.', 'Mama Rosa\'s plates fix everything. Facts.'],
+        ['You got handles or just vibes?', 'Rico from the beach? That\'s my guy.'],
+        ['Court\'s empty at sunset. Just saying.', 'You pull up more than my own team does.'],
+        ['MVP of my whole week.', 'One-on-one. Loser cooks dinner.']
+      ],
+      flirtYes: ['Okay, smooth. Buckets AND game.', 'That one went in. All net.'],
+      flirtNo: ['Airball. Run it back later.', 'Save that for the beach crowd.']
+    },
+    tasha: {
+      name: 'TASHA', hairArt: 'rows', hair: '#1b1b29', skin: '#6a4028', top: '#3fae5a', legs: '#f2e6c8',
+      where: function (h) {
+        if (h >= 9 && h < 18) return { scene: 'world', dist: 'palms', min: 24, max: 30, r: 8.2 };
+        if (h >= 18 && h < 23) return { scene: 'world', dist: 'downtown', min: 6, max: 28, r: 6.2 };
+        return null;
+      },
+      lines: [
+        ['I write about this block. Tasha.', 'Every corner here has a chorus.'],
+        ['You again. You\'re becoming a stanza.', 'Downtown open mic is calling me lately.'],
+        ['You\'re a whole verse now. Congrats.', 'The Palms hums in F sharp. I checked.'],
+        ['I keep writing you in. Curious.', 'Meet me under the murals sometime.'],
+        ['You\'re the title of the book now.', 'Downtown lights, you, nothing else needed.']
+      ],
+      flirtYes: ['...That\'s going in the notebook. Twice.', 'Rhymes with trouble. I like it.'],
+      flirtNo: ['Free verse. Emphasis on free.', 'Rejected by the editor. Revise.']
+    }
+  };
+  // personality layer: what each of them loves, where they love to be,
+  // their Spark bio, and how they already relate to EACH OTHER
+  var TOPICS = ['MUSIC', 'BOOKS', 'SPORTS', 'FASHION', 'OCEAN', 'FOOD'];
+  var FOODS = ['BURGER', 'FRIES', 'SHAKE'];
+  var NPC_META = {
+    rico:   { likes: { topic: 'SPORTS',  food: 'BURGER', vibe: 'hype' },  fav: 'club',  bio: 'Wheels > wings. Catch me if you can.',            seed: { crush: 'bianca' } },
+    sofia:  { likes: { topic: 'SPORTS',  food: 'SHAKE',  vibe: 'hype' },  fav: 'club',  bio: 'Sunrise 10k, sunset 10k. Keep up.',               seed: { ex: 'kai' } },
+    kai:    { likes: { topic: 'OCEAN',   food: 'FRIES',  vibe: 'chill' }, fav: 'beach', bio: 'My board is named Brenda. We are very happy.',    seed: { ex: 'sofia' } },
+    bianca: { likes: { topic: 'BOOKS',   food: 'SHAKE',  vibe: 'chill' }, fav: 'beach', bio: 'Reading until the ocean does something better.',  seed: { friend: 'luna' } },
+    marco:  { likes: { topic: 'FOOD',    food: 'BURGER', vibe: 'chill' }, fav: 'diner', bio: 'Butter is a love language.',                      seed: {} },
+    luna:   { likes: { topic: 'FASHION', food: 'SHAKE',  vibe: 'hype' },  fav: 'club',  bio: 'If it does not glow, it goes.',                   seed: { friend: 'dj' } },
+    dj:     { likes: { topic: 'MUSIC',   food: 'FRIES',  vibe: 'hype' },  fav: 'club',  bio: '1986 called. I let it ring. Then I sampled it.',  seed: { friend: 'luna' } },
+    dre:    { likes: { topic: 'SPORTS',  food: 'BURGER', vibe: 'hype' },  fav: 'club',  bio: 'Court vision. Palm trees. Repeat.',                seed: { friend: 'rico' } },
+    tasha:  { likes: { topic: 'BOOKS',   food: 'FRIES',  vibe: 'chill' }, fav: 'beach', bio: 'Poet. The block is my publisher.',                 seed: { friend: 'bianca' } }
+  };
+  var npcState = {};
+  (function () {
+    for (var id in NPCS) npcState[id] = { x: 0, y: 150, vx: 0.4, pause: 0, scene: null };
+  })();
+
+  function updateNPCs() {
+    var h = hour();
+    for (var id in NPCS) {
+      var def = NPCS[id], st = npcState[id], loc = def.where(h);
+      // event days rewrite everyone's plans
+      if (isClubNight() && (h >= 20 || h < 4) && id !== 'marco') {
+        var CLUBSPOTS = { rico: [250, 150, 1], sofia: [70, 148, 1], kai: [120, 152, 0], bianca: [210, 152, 1], luna: [186, 146, 1], dj: [160, 118, 0], dre: [90, 152, 1], tasha: [280, 146, 0] };
+        var cs = CLUBSPOTS[id];
+        if (cs) loc = { scene: 'club', x: cs[0], y: cs[1], dance: !!cs[2] };
+      } else if (isBeachDay()) {
+        var BSPOTS = { rico: [5, 10], sofia: [10, 16], kai: [16, 22], bianca: [4, 9], luna: [22, 27], dj: [26, 31], marco: [12, 18], dre: [24, 30], tasha: [2, 7] };
+        var bs = BSPOTS[id];
+        if (bs) loc = { scene: 'world', dist: 'ocean', min: bs[0], max: bs[1], r: 8 + (id.length % 3) * 0.3 };
+      }
+      // rain chases everyone indoors (except Kai — surfers don't melt)
+      if (isRainy(G.day) && loc && loc.scene === 'world' && id !== 'kai') {
+        var RSPOTS = { rico: ['diner', 230, 144], sofia: ['shop', 285, 146], bianca: ['diner', 60, 140], dre: ['mama', 240, 142], tasha: ['vinyl', 60, 140] };
+        var rs = RSPOTS[id];
+        loc = rs ? { scene: rs[0], x: rs[1], y: rs[2] } : null;
+      }
+      // a hangout pulls the pair into the same stretch of boardwalk
+      if (hang && (hang.a === id || hang.b === id) && loc && loc.min != null && (loc.dist || 'ocean') === hang.dist) {
+        loc = { scene: 'world', dist: hang.dist, min: hang.c - 2, max: hang.c + 2, r: loc.r, fast: loc.fast };
+      }
+      // a planned date pulls them to the venue, whatever their schedule says
+      if (G.pendingDate && G.pendingDate.npc === id) {
+        var pv = G.pendingDate.venue;
+        loc = pv === 'beach' ? { scene: 'world', dist: 'ocean', x: TOWEL_SPOT.c + 1.2, y: TOWEL_SPOT.r - 0.4 }
+          : (pv === 'diner' ? { scene: 'diner', x: 190, y: 140 } : { scene: 'club', x: 140, y: 148 });
+      }
+      if (!loc) { st.scene = null; continue; }
+      var locDist = loc.dist || 'ocean';
+      if (st.scene !== loc.scene || (loc.scene === 'world' && st.dist !== locDist)) {
+        st.scene = loc.scene;
+        st.dist = locDist;
+        st.x = loc.x != null ? loc.x : (loc.min + loc.max) / 2;
+        st.y = loc.y || 150;
+      }
+      st.dance = !!loc.dance;
+      if (loc.min != null) { // world wanderer along the avenue (x=c, y=r)
+        st.y = loc.r;
+        var spd = loc.fast ? 0.05 : 0.022;
+        if (st.pause > 0) { st.pause--; }
+        else {
+          st.x += st.vx > 0 ? spd : -spd;
+          if (st.x < loc.min) { st.x = loc.min; st.vx = Math.abs(st.vx); }
+          if (st.x > loc.max) { st.x = loc.max; st.vx = -Math.abs(st.vx); }
+          if (Math.random() < 0.004) st.pause = 60 + Math.random() * 150;
+          if (Math.random() < 0.003) st.vx = -st.vx;
+        }
+      } else { st.x = loc.x; st.y = loc.y; }
+    }
+  }
+  function npcsIn(scene) {
+    var out = [];
+    for (var id in NPCS) if (npcState[id].scene === scene) out.push(id);
+    return out;
+  }
+  // world characters in the district you're standing in
+  function worldNpcs() {
+    var out = [];
+    for (var id in NPCS) {
+      if (npcState[id].scene === 'world' && (npcState[id].dist || 'ocean') === G.district) out.push(id);
+    }
+    return out;
+  }
+
+  // ---------- socials: build a real relationship with anyone ----------
+  function sayLines(name, lines, delta) { dlg = { name: name, lines: lines, idx: 0, delta: delta || 0 }; sfx.blip(); }
+  function coolFor(id, kind) {
+    var r = rel(id), now = G.day * 1440 + G.minF;
+    if ((r.cool[kind] || -9999) + 120 > now) return false;
+    r.cool[kind] = now;
+    return true;
+  }
+  function npcSay(id, lines, delta) {
+    if (delta) bumpRel(id, delta);
+    dlg = { name: NPCS[id].name, lines: lines, idx: 0, delta: delta || 0 };
+    if (delta > 0) sfx.heart(); else if (delta < 0) sfx.err(); else sfx.blip();
+    save();
+  }
+  function talkTo(id) {
+    var def = NPCS[id], r = rel(id), t = relTier(id);
+    // a planned date at this venue starts now
+    if (G.pendingDate && G.pendingDate.npc === id) {
+      var v = G.pendingDate.venue;
+      var here = (v === 'beach' && G.mode === 'world') || (v !== 'beach' && ROOM === v);
+      if (here) { startDate(id, v); return; }
+    }
+    // they may have heard something about you first
+    if (heardSomething(id)) return;
+    var items = [];
+    items.push({ label: 'CHAT', right: '+', fn: function () {
+      menu = null;
+      if (!coolFor(id, 'chat')) { npcSay(id, ['Give me a minute to miss you first!'], 0); return; }
+      var pool = def.lines[relTier(id)];
+      var line = pool[r.li % pool.length]; r.li++;
+      var lines = [line];
+      if (hang && id !== hang.a && id !== hang.b && Math.random() < 0.4) {
+        lines.push('Seen ' + NPCS[hang.a].name + ' and ' + NPCS[hang.b].name + ' today? Soap opera, this strip.');
+      }
+      var learned = maybeLearn(id);
+      if (learned) lines.push(learned);
+      npcSay(id, lines, 3 + (isBeachDay() && G.mode === 'world' ? 1 : 0));
+    } });
+    items.push({ label: 'COMPLIMENT', right: '++', fn: function () {
+      menu = null;
+      if (!coolFor(id, 'comp')) { npcSay(id, ['Flattery quota reached. Try later!'], 0); return; }
+      if (G.hygiene < 35) { npcSay(id, ['Um... maybe a shower before sweet talk?'], -1); return; }
+      npcSay(id, [coolStat() >= 3 ? 'From YOU that means everything.' : 'Aw, you noticed! Thank you!'], 4 + (coolStat() >= 2 ? 1 : 0));
+    } });
+    items.push({ label: 'FLIRT', right: '+?', fn: function () {
+      menu = null;
+      if (!coolFor(id, 'flirt')) { npcSay(id, ['Slow down, casanova of the coast!'], 0); return; }
+      if (relTier(id) < 1) { npcSay(id, ['We literally just met. Bold. And no.'], -2); return; }
+      if (G.hygiene < 35) { npcSay(id, [def.flirtNo[1] || 'Not while you smell like low tide.'], -3); return; }
+      var pn = npcPartner(id);
+      var p = 0.35 + coolStat() * 0.09 + G.fit * 0.03 + rel(id).v * 0.004 - (pn ? 0.15 : 0);
+      if (Math.random() < p) {
+        witness('flirt', id);
+        if (pn) {
+          // homewrecking has consequences
+          bumpRel(pn, -8);
+          var L = loveOf(id, pn);
+          L.v = Math.max(0, L.v - 20);
+          if (L.v < 40 && L.dating) {
+            L.dating = false;
+            G.rep = Math.max(0, G.rep - 2);
+            post('STRIP WATCH', NPCS[pn].name + ' + ' + NPCS[id].name + ' just split. Word is YOU had something to do with it.');
+          }
+          npcSay(id, [def.flirtYes[r.li % def.flirtYes.length], '(Don\'t tell ' + NPCS[pn].name + '...)'], 7);
+        } else {
+          npcSay(id, [def.flirtYes[r.li % def.flirtYes.length]], 7);
+        }
+      }
+      else npcSay(id, [def.flirtNo[r.li % def.flirtNo.length]], -3);
+    } });
+    if (r.v >= 25) {
+      items.push({ label: 'ASK ON A DATE', right: '->', fn: function () {
+        var vs = [];
+        ['diner', 'beach', 'club'].forEach(function (venue) {
+          var favNote = NPC_META[id].fav === venue ? ' *' : '';
+          vs.push({ label: VENUES[venue] + favNote, right: '$' + VENUE_COST[venue], fn: function () {
+            menu = null;
+            if (G.cash < VENUE_COST[venue]) { showToast('Not enough cash for that date!'); sfx.err(); return; }
+            scheduleDate(id, venue);
+            npcSay(id, [NPC_META[id].fav === venue ? VENUES[venue] + '?! My FAVORITE. Meet me there!' : 'Okay, yes! Meet me at ' + VENUES[venue] + '.',
+              venue === 'club' ? '(After 8PM, obviously.)' : '(Don\'t keep me waiting too long!)'], 2);
+          } });
+        });
+        vs.push({ label: 'NEVER MIND', right: '', fn: function () { menu = null; } });
+        menu = { title: 'DATE WHERE?', items: vs, idx: 0 };
+      } });
+    }
+    if (G.smoothies > 0) {
+      items.push({ label: 'GIFT SMOOTHIE', right: 'x' + G.smoothies, fn: function () {
+        menu = null; G.smoothies--;
+        npcSay(id, ['A smoothie?! You\'re the best!'], 8);
+      } });
+    }
+    if (G.tapes > 0) {
+      items.push({ label: 'GIFT MIXTAPE', right: 'x' + G.tapes, fn: function () {
+        menu = null; G.tapes--;
+        npcSay(id, ['A mixtape?! You MADE this?', 'Track 3 better be about me.'], 6);
+      } });
+    }
+    if (ROOM === 'club') {
+      items.push({ label: 'DANCE TOGETHER', right: '+++', fn: function () {
+        menu = null;
+        if (G.energy < 15) { showToast('Too tired to dance!'); sfx.err(); return; }
+        if (relTier(id) < 1) { npcSay(id, ['Dance? With a stranger? ...Earn it.'], 0); return; }
+        startDance(id);
+      } });
+    }
+    if ((r.v >= 80 || (r.v >= 70 && r.dated)) && !r.steady) {
+      items.push({ label: 'ASK TO GO STEADY', right: '<3', fn: function () {
+        menu = null;
+        if (G.steadyWith && G.steadyWith !== id) {
+          npcSay(id, ['I heard about you and ' + NPCS[G.steadyWith].name + '.', 'Figure that out first.'], -5);
+          return;
+        }
+        r.steady = true; G.steadyWith = id; G.rep += 5;
+        witness('steady', id);
+        npcSay(id, ['...Yes. Obviously yes!', 'The whole strip is going to hear about this.'], 10);
+      } });
+    }
+    items.push({ label: 'NEVER MIND', right: '', fn: function () { menu = null; } });
+    menu = {
+      title: def.name + ' · ' + TIER_NAMES[t] + ' ' + Math.floor(r.v) + '%',
+      items: items, idx: 0
+    };
+    sfx.blip();
+  }
+
+  // ---------- rooms ----------
+  var ROOM = null; // current room id
+  var roomPos = { x: 160, y: 150 };
+  var lastDoor = null;
+
+  function enterRoom(roomId, doorX) {
+    if (roomId === 'club' && !clubOpen()) {
+      showToast('CLUB FLAMINGO opens at 8PM'); sfx.err(); return;
+    }
+    ROOM = roomId; lastDoor = doorX;
+    roomPos.x = 160; roomPos.y = 158;
+    G.mode = 'room'; sfx.door(); save();
+  }
+  function exitRoom() {
+    G.mode = 'world'; ROOM = null; sfx.door(); save();
+  }
+
+  function doSleep() {
+    sleepT = 0; sfx.sleep();
+  }
+  function openWardrobe() {
+    var items = [];
+    G.outfits.forEach(function (id) {
+      var o = outfitById(id);
+      items.push({
+        label: o.name, right: G.outfit === id ? 'WORN' : 'FIT+' + o.style,
+        fn: function () { G.outfit = id; sfx.ding(); showToast('Wearing ' + o.name); menu = null; save(); }
+      });
+    });
+    menu = { title: 'WARDROBE', items: items, idx: 0 };
+  }
+  var DECOR = [
+    { id: 'lava',   name: 'LAVA LAMP',      price: 30 },
+    { id: 'flam',   name: 'NEON FLAMINGO',  price: 60 },
+    { id: 'stereo', name: 'TURBO STEREO',   price: 90 }
+  ];
+  function openShopMenu() {
+    var items = [];
+    OUTFITS.forEach(function (o) {
+      if (o.price === 0) return;
+      var owned = G.outfits.indexOf(o.id) >= 0;
+      items.push({
+        label: o.name, right: owned ? 'OWNED' : '$' + o.price,
+        fn: function () {
+          if (owned) { G.outfit = o.id; showToast('Wearing ' + o.name); sfx.ding(); menu = null; save(); return; }
+          if (G.cash < o.price) { showToast('Not enough cash!'); sfx.err(); return; }
+          G.cash -= o.price; G.outfits.push(o.id); G.outfit = o.id;
+          sfx.coin(); showToast(o.name + ' is yours!'); menu = null; save();
+        }
+      });
+    });
+    DECOR.forEach(function (d) {
+      var owned = G.decor.indexOf(d.id) >= 0;
+      items.push({
+        label: 'HOME: ' + d.name, right: owned ? 'OWNED' : '$' + d.price,
+        fn: function () {
+          if (owned) { showToast('Already glowing at home!'); return; }
+          if (G.cash < d.price) { showToast('Not enough cash!'); sfx.err(); return; }
+          G.cash -= d.price; G.decor.push(d.id); G.rep += 1;
+          sfx.coin(); showToast(d.name + ' delivered to your place! +1 REP'); menu = null; save();
+        }
+      });
+    });
+    menu = { title: 'STAR BOUTIQUE', items: items, idx: 0 };
+  }
+  function openFoodMenu() {
+    var f = foodFactor();
+    var pB = Math.ceil(10 * f), pS = Math.ceil(6 * f);
+    menu = {
+      title: 'OCEAN DINER' + (f < 1 ? ' · BURGER WEDNESDAY!' : ''), idx: 0, items: [
+        { label: 'BURGER  +45 EN', right: '$' + pB, fn: function () { buyFood(pB, 45); } },
+        { label: 'SMOOTHIE +20 EN', right: '$' + pS, fn: function () { buyFood(pS, 20); } },
+        { label: 'SMOOTHIE TO-GO', right: '$' + pS, fn: function () {
+            if (G.cash < pS) { showToast('Not enough cash!'); sfx.err(); return; }
+            G.cash -= pS; G.smoothies++; sfx.coin(); showToast('Smoothie packed! Gift it via socials.'); menu = null; save();
+          } }
+      ]
+    };
+  }
+  function buyFood(price, en) {
+    if (G.cash < price) { showToast('Not enough cash!'); sfx.err(); return; }
+    G.cash -= price; G.energy = Math.min(100, G.energy + en);
+    sfx.coin(); showToast('+' + en + ' energy'); menu = null; save();
+  }
+  function tryWork() {
+    var h = hour();
+    if (h < 7 || h >= 17) { sayLines('MARCO', ['Kitchen shifts are 7AM to 5PM.', 'Come back in the morning!']); return; }
+    if (G.energy < 25) { sayLines('MARCO', ['You look wiped out, kid.', 'Eat something or sleep first.']); return; }
+    startServe();
+  }
+  function chillTowel() {
+    G.energy = Math.min(100, G.energy + 10);
+    G.minF += 30;
+    sfx.blip(); showToast('You soak up the vibes. +10 energy');
+  }
+
+  function doShower() {
+    G.hygiene = 100; G.minF += 15;
+    sfx.ding(); showToast('Sparkling clean. Hygiene 100!');
+    save();
+  }
+  function openCutsMenu(shopKind, title) {
+    var items = [];
+    HAIRCUTS.filter(function (hc) { return !hc.shop || hc.shop === shopKind; }).forEach(function (hc) {
+      items.push({
+        label: hc.name + '  COOL+' + hc.style, right: G.hair === hc.id ? 'WORN' : '$' + hc.price,
+        fn: function () {
+          if (G.hair === hc.id) { showToast('Already rocking it!'); return; }
+          if (G.cash < hc.price) { showToast('Not enough cash!'); sfx.err(); return; }
+          G.cash -= hc.price; G.hair = hc.id;
+          sfx.coin(); showToast('Fresh cut: ' + hc.name); menu = null; save();
+        }
+      });
+    });
+    menu = { title: title, items: items, idx: 0 };
+  }
+  function openSalonMenu() { openCutsMenu('salon', 'VICE CUTS'); }
+  function openBarberMenu() { openCutsMenu('barber', 'CUT & CROWN'); }
+  function simpleFoodMenu(title, items) {
+    var rows = items.map(function (it) {
+      return { label: it[0] + '  +' + it[2] + ' EN', right: '$' + it[1], fn: function () { buyFood(it[1], it[2]); } };
+    });
+    menu = { title: title, items: rows, idx: 0 };
+  }
+  function openPizzaMenu() {
+    simpleFoodMenu('PIZZA REY', [['BIG SLICE', 7, 30], ['GARLIC KNOTS', 4, 15], ['THE WHOLE PIE', 18, 80]]);
+  }
+  function openMamaMenu() {
+    simpleFoodMenu('MAMA ROSA\'S', [['THE FULL PLATE', 14, 60], ['SWEET TEA', 4, 15], ['CORNBREAD', 5, 20]]);
+  }
+  function openMarketMenu() {
+    menu = {
+      title: 'COURTSIDE MKT', idx: 0, items: [
+        { label: 'CHIPS  +10 EN', right: '$2', fn: function () { buyFood(2, 10); } },
+        { label: 'ENERGY SODA +25 EN', right: '$5', fn: function () { buyFood(5, 25); } },
+        { label: 'SMOOTHIE TO-GO', right: '$5', fn: function () {
+            if (G.cash < 5) { showToast('Not enough cash!'); sfx.err(); return; }
+            G.cash -= 5; G.smoothies++; sfx.coin(); showToast('Smoothie packed!'); menu = null; save();
+          } }
+      ]
+    };
+  }
+  function openVinylMenu() {
+    menu = {
+      title: 'VINYL VAULT', idx: 0, items: [
+        { label: 'MIXTAPE (gift)', right: '$8', fn: function () {
+            if (G.cash < 8) { showToast('Not enough cash!'); sfx.err(); return; }
+            G.cash -= 8; G.tapes++; sfx.coin(); showToast('Mixtape dubbed! Gift it via socials.'); menu = null; save();
+          } },
+        { label: 'LISTEN TO RARE WAX', right: 'free', fn: function () {
+            menu = null; sayLines('YOU', ['You put the headphones on.', '...Yeah. That\'s the one.']);
+          } }
+      ]
+    };
+  }
+  function doWorkout() {
+    if (G.flags['gym' + G.day]) { sayLines('TRAINER', ['One session a day, champ.', 'Muscles grow while you live your life.']); return; }
+    if (G.cash < 15) { showToast('Session is $15!'); sfx.err(); return; }
+    if (G.energy < 30) { showToast('Too tired to lift!'); sfx.err(); return; }
+    G.cash -= 15; G.energy -= 25; G.hygiene = Math.max(0, G.hygiene - 15);
+    G.flags['gym' + G.day] = true;
+    G.minF += 60;
+    if (G.fit < 3) { G.fit++; sfx.ding(); showToast('FIT +1! Now ' + G.fit + '/3'); }
+    else { sfx.ding(); showToast('Peak form maintained. Beast.'); }
+    save();
+  }
+  function tryOffice() {
+    var w = (G.day - 1) % 7, h = hour();
+    if (w >= 5) { sayLines('BOSS', ['It\'s the weekend.', 'Go touch sand or something.']); return; }
+    if (h < 9 || h >= 17) { sayLines('BOSS', ['Office hours are 9 to 5.', 'The inbox sleeps. So should you.']); return; }
+    if (G.energy < 25) { sayLines('BOSS', ['You look fried.', 'Eat first. Then inbox.']); return; }
+    startServe('office');
+  }
+  var ROOMS = {
+    apt: {
+      name: 'YOUR APARTMENT', wall: '#c96a8f', wallLo: '#a85476', floor: '#7a4a6a', floorHi: '#8a5a7a',
+      hotspots: [
+        { x: 66, y: 132, r: 22, label: 'SLEEP', fn: doSleep },
+        { x: 150, y: 126, r: 14, label: 'WARDROBE', fn: openWardrobe },
+        { x: 205, y: 126, r: 14, label: 'SHOWER', fn: doShower },
+        { x: 264, y: 126, r: 14, label: 'WINDOW', fn: function () { sayLines('YOU', ['The ocean again.', 'Never gets old.']); } }
+      ]
+    },
+    salon: {
+      name: 'VICE CUTS', wall: '#d88a54', wallLo: '#b8703f', floor: '#4a2a3d', floorHi: '#5a3549',
+      hotspots: [
+        { x: 160, y: 128, r: 30, label: 'GET A HAIRCUT', fn: openSalonMenu }
+      ]
+    },
+    diner: {
+      name: 'OCEAN DINER', wall: '#5fbcac', wallLo: '#4a9c8e', floor: '#d8cba0', floorHi: '#c9ba8e',
+      hotspots: [
+        { x: 130, y: 130, r: 20, label: 'ORDER', fn: openFoodMenu },
+        { x: 220, y: 130, r: 20, label: 'WORK SHIFT', fn: tryWork }
+      ]
+    },
+    shop: {
+      name: 'STAR BOUTIQUE', wall: '#9d7ad8', wallLo: '#8163b8', floor: '#3b2a52', floorHi: '#473263',
+      hotspots: [
+        { x: 100, y: 128, r: 26, label: 'BROWSE RACKS', fn: openShopMenu }
+      ]
+    },
+    club: {
+      name: 'CLUB FLAMINGO', wall: '#1a0533', wallLo: '#120425', floor: '#22083d', floorHi: '#2b0a4d',
+      hotspots: [
+        { x: 100, y: 140, r: 24, label: 'DANCE', fn: function () {
+            if (G.energy < 15) { showToast('Too tired to dance!'); sfx.err(); return; }
+            startDance();
+          } },
+        { x: 282, y: 132, r: 16, label: 'ARCADE', fn: function () { runner.enter(); } }
+      ]
+    },
+    pizza: {
+      name: 'PIZZA REY', wall: '#9e3d38', wallLo: '#7e302c', floor: '#d8cba0', floorHi: '#c9ba8e',
+      hotspots: [{ x: 160, y: 130, r: 30, label: 'ORDER', fn: openPizzaMenu }]
+    },
+    gym: {
+      name: 'FLEX GYM', wall: '#38688a', wallLo: '#2b5270', floor: '#3d3d52', floorHi: '#484860',
+      hotspots: [
+        { x: 110, y: 130, r: 28, label: 'WORK OUT $15', fn: doWorkout },
+        { x: 250, y: 128, r: 16, label: 'MIRROR', fn: function () {
+            sayLines('YOU', ['Looking ' + (G.fit >= 2 ? 'STRONG.' : 'like potential.'), 'FIT ' + G.fit + '/3.']);
+          } }
+      ]
+    },
+    vinyl: {
+      name: 'VINYL VAULT', wall: '#68448a', wallLo: '#533670', floor: '#2b2038', floorHi: '#352843',
+      hotspots: [{ x: 160, y: 130, r: 30, label: 'BROWSE CRATES', fn: openVinylMenu }]
+    },
+    office: {
+      name: 'GRUB TOWER · FLOOR 12', wall: '#3d4a63', wallLo: '#2f394d', floor: '#4d5568', floorHi: '#586178',
+      hotspots: [
+        { x: 130, y: 130, r: 24, label: 'CLOCK IN', fn: tryOffice },
+        { x: 250, y: 128, r: 14, label: 'WATER COOLER', fn: function () {
+            sayLines('COWORKER', ['Did you see the Chirp about the club?', 'This whole city is a soap opera.']);
+          } }
+      ]
+    },
+    barber: {
+      name: 'CUT & CROWN', wall: '#37804f', wallLo: '#2b6640', floor: '#3d3348', floorHi: '#483d54',
+      hotspots: [{ x: 160, y: 128, r: 30, label: 'GET A CUT', fn: openBarberMenu }]
+    },
+    mama: {
+      name: 'MAMA ROSA\'S KITCHEN', wall: '#a34e33', wallLo: '#843f29', floor: '#d8b06a', floorHi: '#c9a058',
+      hotspots: [{ x: 150, y: 130, r: 30, label: 'ORDER', fn: openMamaMenu }]
+    },
+    market: {
+      name: 'COURTSIDE MARKET', wall: '#b08948', wallLo: '#8f6f3a', floor: '#6a5a48', floorHi: '#786853',
+      hotspots: [{ x: 150, y: 130, r: 30, label: 'SHOP', fn: openMarketMenu }]
+    }
+  };
+
+  // ---------- input ----------
+  var keys = {}, pressed = [];
+  var GAME_KEYS = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  window.addEventListener('keydown', function (e) {
+    if (GAME_KEYS.indexOf(e.code) >= 0) e.preventDefault();
+    if (e.repeat) return;
+    initAudio();
+    if (e.code === 'KeyM') { muted = !muted; return; }
+    keys[e.code] = true;
+    pressed.push(e.code);
+  });
+  window.addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+  var taps = [];
+  canvas.addEventListener('pointerdown', function (e) {
+    e.preventDefault(); initAudio();
+    var r = canvas.getBoundingClientRect();
+    taps.push({ x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H });
+  });
+  document.addEventListener('visibilitychange', function () { lastT = null; });
+
+  function wasPressed(codes) {
+    for (var i = 0; i < pressed.length; i++) if (codes.indexOf(pressed[i]) >= 0) return true;
+    return false;
+  }
+  function actionPressed() { return wasPressed(['KeyE', 'Space', 'Enter']); }
+
+  // ---------- interactables ----------
+  function worldInteract() {
+    var i, b, D = DIST();
+    // district edges
+    if (player.x < 1.5 && D.west) {
+      return { label: 'WALK TO ' + DISTRICTS[D.west].name, fn: function () { walkAcross(D.west, true); } };
+    }
+    if (player.x > D.w - 1.5 && D.east) {
+      return { label: 'WALK TO ' + DISTRICTS[D.east].name, fn: function () { walkAcross(D.east, false); } };
+    }
+    // bus stop
+    if (Math.abs(player.x - D.bus) < 1 && player.y < 4.6) {
+      return { label: 'CATCH THE BUS', fn: openTravelMenu };
+    }
+    for (i = 0; i < D.buildings.length; i++) {
+      b = D.buildings[i];
+      if (b.door && Math.abs(player.x - b.door.c) < 0.8 && player.y < 4.1) {
+        if (b.door.act === 'travel') {
+          return { label: 'RIDE THE METRO', fn: openTravelMenu };
+        }
+        return { label: 'ENTER ' + b.door.label, fn: (function (d) { return function () { enterRoom(d.room, d.c); }; })(b.door) };
+      }
+    }
+    if (G.district === 'palms' && D.court &&
+        Math.abs(player.x - D.court.c) < 1.6 && Math.abs(player.y - D.court.r) < 1.1) {
+      return { label: 'SHOOT HOOPS', fn: function () {
+        if (isRainy(G.day)) { showToast('Court\'s slick. Not today.'); sfx.err(); return; }
+        startVolley('hoops');
+      } };
+    }
+    var ids = worldNpcs();
+    for (i = 0; i < ids.length; i++) {
+      var st = npcState[ids[i]];
+      var dxs = isoX(player.x, player.y) - isoX(st.x, st.y);
+      var dys = isoY(player.x, player.y) - isoY(st.x, st.y);
+      if (Math.abs(dxs) < 16 && Math.abs(dys) < 14) {
+        return { label: 'TALK ' + NPCS[ids[i]].name, fn: (function (id) { return function () { talkTo(id); }; })(ids[i]), npc: ids[i] };
+      }
+    }
+    if (G.district === 'ocean' && Math.abs(player.x - TOWEL_SPOT.c) < 1 && Math.abs(player.y - TOWEL_SPOT.r) < 0.9) {
+      return { label: 'CHILL ON TOWEL', fn: chillTowel };
+    }
+    if (G.district === 'ocean' && Math.abs(player.x - NET_SPOT.c) < 1.4 && Math.abs(player.y - NET_SPOT.r) < 1) {
+      return { label: 'PLAY VOLLEYBALL', fn: function () {
+        if (isRainy(G.day)) { showToast('Net\'s soaked. Not today.'); sfx.err(); return; }
+        startVolley();
+      } };
+    }
+    return null;
+  }
+  function roomInteract() {
+    var rm = ROOMS[ROOM], i;
+    var ids = npcsIn(ROOM);
+    for (i = 0; i < ids.length; i++) {
+      var st = npcState[ids[i]];
+      if (Math.abs(roomPos.x - st.x) < 18 && Math.abs(roomPos.y - st.y) < 20) {
+        return { label: 'TALK ' + NPCS[ids[i]].name, fn: (function (id) { return function () { talkTo(id); }; })(ids[i]), npc: ids[i] };
+      }
+    }
+    for (i = 0; i < rm.hotspots.length; i++) {
+      var hs = rm.hotspots[i];
+      if (Math.abs(roomPos.x - hs.x) < hs.r && Math.abs(roomPos.y - hs.y) < 26) {
+        return { label: hs.label, fn: hs.fn };
+      }
+    }
+    if (roomPos.y > 158 && Math.abs(roomPos.x - 160) < 22) {
+      return { label: 'EXIT', fn: exitRoom };
+    }
+    return null;
+  }
+
+  // ---------- serve minigame ----------
+  var serve = null;
+  var ORDER_KEYS = ['ArrowLeft', 'ArrowDown', 'ArrowRight'];
+  var ORDER_ICONS = [ICON_BURGER, ICON_FRIES, ICON_SHAKE];
+  var ORDER_NAMES = ['BURGER', 'FRIES', 'SHAKE'];
+  var OFFICE_ICONS = [
+    ['KKKKKKKKKK', 'KWWWWWWWWK', 'KWKWWWWKWK', 'KWWKKKKWWK', 'KWWWWWWWWK', 'KWWWWWWWWK', 'KKKKKKKKKK'],
+    ['...KKKK...', '..KCCCCK..', '..KCKKCK..', '..KCCCCK..', '...KCCK...', '..KCCCCK..', '..KKKKKK..'],
+    ['.KKKK.....', 'KYYYYKKKKK', 'KYYYYYYYYK', 'KYYYYYYYYK', 'KYYYYYYYYK', 'KYYYYYYYYK', 'KKKKKKKKKK']
+  ];
+  var OFFICE_NAMES = ['MEMO', 'CALL', 'FILES'];
+  function startServe(skin) {
+    G.energy -= 25;
+    serve = {
+      skin: skin || 'diner', pay: skin === 'office' ? 7 : 6,
+      t: 45 * 60, order: Math.floor(Math.random() * 3), served: 0, missed: 0,
+      flash: 0, flashOk: true,
+      cust: pal4('#3b1157', '#c98a5b', '#' + ((Math.random() * 0xffffff) | 0).toString(16).padStart(6, '0'), '#1b1b29')
+    };
+    G.mode = 'serve';
+  }
+  function updateServe() {
+    serve.t--;
+    if (serve.flash > 0) serve.flash--;
+    for (var i = 0; i < 3; i++) {
+      if (wasPressed([ORDER_KEYS[i]])) {
+        if (i === serve.order) {
+          serve.served++; G.cash += serve.pay; sfx.hit();
+          serve.flash = 12; serve.flashOk = true;
+          serve.order = Math.floor(Math.random() * 3);
+          serve.cust = pal4('#3b1157', ['#c98a5b', '#8a5a3b', '#e8b88a'][serve.served % 3],
+            ['#ff7f6e', '#29ffe3', '#ffd319', '#8c1eff'][serve.served % 4], '#1b1b29');
+        } else {
+          serve.missed++; sfx.miss(); serve.flash = 12; serve.flashOk = false;
+        }
+      }
+    }
+    // taps: three zones
+    for (var t = 0; t < taps.length; t++) {
+      var zone = Math.floor(taps[t].x / (W / 3));
+      pressed.push(ORDER_KEYS[Math.max(0, Math.min(2, zone))]);
+    }
+    taps.length = 0;
+    if (serve.t <= 0 || wasPressed(['Escape'])) {
+      var earned = serve.served * serve.pay;
+      G.mode = 'room';
+      if (serve.skin === 'office') {
+        sayLines('BOSS', ['Inbox zero-ish! ' + serve.served + ' items handled.', '$' + earned + '. Same time tomorrow?']);
+      } else {
+        sayLines('MARCO', ['Shift over! You served ' + serve.served + ' orders.', 'Here\'s your $' + earned + '. Nice hustle!']);
+      }
+      G.minF += 120;
+      serve = null; save();
+    }
+  }
+  function drawServe() {
+    var office = serve.skin === 'office';
+    drawRoomShell(office ? ROOMS.office : ROOMS.diner);
+    txt(office ? 'INBOX RUSH!' : 'LUNCH RUSH!', W / 2, 26, PAL.Y, 'center', 'bold 12px monospace');
+    var secs = Math.ceil(serve.t / 60);
+    txt(secs + 's', W / 2, 40, secs < 10 ? PAL.P : PAL.W, 'center');
+    // customer
+    drawSprite(HUM_IDLE, serve.cust, 60, 78, false);
+    drawSprite(HAIRS[serve.served % 2 ? 'waves' : 'spikes'], { H: '#1b1b29', K: PAL.K }, 60, 78, false);
+    // order bubble
+    ctx.fillStyle = PAL.W; ctx.fillRect(80, 62, 34, 26);
+    ctx.fillStyle = PAL.K; ctx.fillRect(80, 62, 34, 1); ctx.fillRect(80, 87, 34, 1);
+    ctx.fillRect(80, 62, 1, 26); ctx.fillRect(113, 62, 1, 26);
+    var icons = office ? OFFICE_ICONS : ORDER_ICONS;
+    var names = office ? OFFICE_NAMES : ORDER_NAMES;
+    drawSprite(icons[serve.order], ICON_PAL, 92, 68, false);
+    txt(names[serve.order], 97, 100, PAL.W, 'center');
+    // three stations
+    for (var i = 0; i < 3; i++) {
+      var sx = 168 + i * 46;
+      var isFlash = serve.flash > 0 && i === serve.order && serve.flashOk;
+      ctx.fillStyle = isFlash ? PAL.C : '#2b2b3d';
+      ctx.fillRect(sx - 18, 60, 36, 34);
+      drawSprite(icons[i], ICON_PAL, sx - 5, 66, false);
+      txt(['<', 'v', '>'][i], sx, 106, PAL.Y, 'center', 'bold 10px monospace');
+    }
+    if (serve.flash > 0 && !serve.flashOk) {
+      ctx.fillStyle = 'rgba(255,41,117,0.25)'; ctx.fillRect(0, 0, W, H);
+    }
+    txt('SERVED ' + serve.served + '   $' + (serve.served * 6), W / 2, 128, PAL.C, 'center');
+    txt((office ? 'SORT THE INBOX' : 'MATCH THE ORDER') + ': LEFT / DOWN / RIGHT (or tap thirds)', W / 2, 158, '#9a8ac0', 'center');
+  }
+
+  // ---------- dance minigame ----------
+  var dance = null;
+  var DIRS = ['ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight'];
+  var DIR_CH = ['<', 'v', '^', '>'];
+  function startDance(partnerId) {
+    G.energy -= 15;
+    G.hygiene = Math.max(0, G.hygiene - 8);
+    dance = { round: 0, seq: [], show: 0, showT: 0, inputI: 0, phase: 'show', score: 0, wait: 0, timer: 0, partner: partnerId || null };
+    newDanceRound();
+    G.mode = 'dance';
+  }
+  function newDanceRound() {
+    dance.seq = [];
+    var len = 4 + dance.round * 2;
+    for (var i = 0; i < len; i++) dance.seq.push(Math.floor(Math.random() * 4));
+    dance.show = 0; dance.showT = 0; dance.inputI = 0; dance.phase = 'show'; dance.timer = 0;
+  }
+  function endDance() {
+    var s = dance.score, partner = dance.partner;
+    var mult = isClubNight() ? 2 : 1;
+    var repGain = (s >= 14 ? 3 : (s >= 9 ? 2 : (s >= 4 ? 1 : 0))) * mult;
+    G.rep += repGain; G.cash += s * mult;
+    if (mult > 1 && s >= 4) showToast('CLUB NIGHT! Rewards doubled!');
+    G.mode = 'room';
+    if (partner) {
+      var d = s >= 9 ? 10 : (s >= 4 ? 5 : 1);
+      bumpRel(partner, d);
+      if (s >= 4) witness('dance', partner);
+      sayLines(NPCS[partner].name, [
+        s >= 9 ? 'THAT was a dance. My heart, honestly.' : 'Fun! Wobbly, but fun!',
+        '+' + repGain + ' REP, $' + (s * mult) + ' tips, and they loved it.'
+      ], d);
+    } else {
+      sayLines('DJ NEON', ['You hit ' + s + ' moves!', '+' + repGain + ' REP and $' + (s * mult) + ' in tips!']);
+    }
+    G.minF += 60;
+    dance = null; save();
+  }
+  function updateDance() {
+    if (wasPressed(['Escape'])) { endDance(); return; }
+    // taps: quadrants -> dirs
+    for (var t = 0; t < taps.length; t++) {
+      var tp = taps[t];
+      var d = tp.y > H / 2 ? (tp.x < W / 2 ? 0 : 1) : (tp.x < W / 2 ? 2 : 3);
+      pressed.push(DIRS[d]);
+    }
+    taps.length = 0;
+    if (dance.phase === 'show') {
+      dance.showT++;
+      if (dance.showT > 26) { dance.showT = 0; dance.show++; }
+      if (dance.show >= dance.seq.length) { dance.phase = 'input'; dance.timer = 0; }
+    } else if (dance.phase === 'input') {
+      dance.timer++;
+      if (dance.timer > 60 * 6) { endDance(); return; }
+      for (var i = 0; i < 4; i++) {
+        if (wasPressed([DIRS[i]])) {
+          if (i === dance.seq[dance.inputI]) {
+            dance.score++; dance.inputI++; sfx.hit();
+            if (dance.inputI >= dance.seq.length) {
+              dance.round++;
+              if (dance.round >= 3) { endDance(); return; }
+              dance.phase = 'break'; dance.wait = 50;
+            }
+          } else {
+            sfx.miss();
+            dance.round++;
+            if (dance.round >= 3) { endDance(); return; }
+            dance.phase = 'break'; dance.wait = 50;
+          }
+          break;
+        }
+      }
+    } else if (dance.phase === 'break') {
+      if (--dance.wait <= 0) newDanceRound();
+    }
+  }
+  function drawDance() {
+    drawRoomShell(ROOMS.club);
+    drawClubProps();
+    txt('DANCE OFF - ROUND ' + (Math.min(dance.round, 2) + 1) + '/3', W / 2, 24, PAL.P, 'center', 'bold 10px monospace');
+    txt('SCORE ' + dance.score, W / 2, 36, PAL.C, 'center');
+    var cx = W / 2, cy = 86;
+    if (dance.phase === 'show') {
+      txt('WATCH...', cx, 58, PAL.Y, 'center');
+      if (dance.show < dance.seq.length && dance.showT < 20) {
+        var d = dance.seq[dance.show];
+        txt(DIR_CH[d], cx, cy + 10, PAL.W, 'center', 'bold 28px monospace');
+      }
+      for (var i = 0; i < dance.seq.length; i++) {
+        ctx.fillStyle = i < dance.show ? PAL.P : '#3b2a52';
+        ctx.fillRect(cx - dance.seq.length * 4 + i * 8, 110, 6, 3);
+      }
+    } else if (dance.phase === 'input') {
+      txt('YOUR TURN!', cx, 58, PAL.C, 'center');
+      for (var j = 0; j < dance.seq.length; j++) {
+        var col = j < dance.inputI ? PAL.C : (j === dance.inputI ? PAL.W : '#5a4a80');
+        txt(DIR_CH[dance.seq[j]], cx - dance.seq.length * 6 + j * 12 + 5, cy, col, 'center', 'bold 12px monospace');
+      }
+      var left = Math.max(0, 6 - Math.floor(dance.timer / 60));
+      txt(left + 's', cx, 118, left < 3 ? PAL.P : '#9a8ac0', 'center');
+    } else {
+      txt('NEXT ROUND...', cx, cy, PAL.Y, 'center', 'bold 12px monospace');
+    }
+    // player dancing at the bottom (with partner if asked)
+    var bob = Math.floor(frame / 8) % 2;
+    drawPerson(HUM_DANCE, playerPal(), W / 2 - (dance.partner ? 16 : 6) + 6, 148 - bob, false, G.hair, hairColor());
+    if (dance.partner) {
+      var pd = NPCS[dance.partner];
+      drawPerson(HUM_DANCE, pal4(pd.hair, pd.skin, pd.top, pd.legs), W / 2 + 16, 148 + bob - 1, true, pd.hairArt, pd.hair);
+    }
+    ctx.fillStyle = 'rgba(8,1,22,0.85)'; ctx.fillRect(0, 164, W, 16);
+    txt('ARROWS (or tap quadrants: L/R low, up high)', W / 2, 174, '#9a8ac0', 'center');
+  }
+
+  // ---------- date scenes: three rounds of knowing them ----------
+  var dateS = null;
+  function startDate(id, venue) {
+    menu = null; dlg = null;
+    G.cash -= VENUE_COST[venue];
+    G.pendingDate = null;
+    dateS = { npc: id, venue: venue, round: 0, score: 0, sel: 0, opts: [], q: '', right: '', flash: 0, flashTxt: '', doneT: 0 };
+    if (NPC_META[id].fav === venue) { dateS.score = 1; dateS.flash = 110; dateS.flashTxt = NPCS[id].name + ' LOVES this spot! +1'; }
+    buildDateRound();
+    G.mode = 'date';
+    sfx.ding(); save();
+  }
+  function buildDateRound() {
+    var meta = NPC_META[dateS.npc];
+    dateS.sel = 0;
+    if (dateS.round === 0) {
+      dateS.q = 'What do you talk about?';
+      var others = TOPICS.filter(function (t) { return t !== meta.likes.topic; });
+      var opts = [meta.likes.topic, others[0], others[2], others[4]];
+      opts.sort(function () { return Math.random() - 0.5; });
+      dateS.opts = opts; dateS.right = meta.likes.topic; dateS.key = 'topic';
+    } else if (dateS.round === 1) {
+      dateS.q = 'You\'re ordering for them:';
+      dateS.opts = FOODS.slice();
+      dateS.right = meta.likes.food; dateS.key = 'food';
+    } else {
+      dateS.q = 'Closing move:';
+      dateS.opts = ['KEEP IT CHILL', 'TURN IT UP'];
+      dateS.right = meta.likes.vibe === 'chill' ? 'KEEP IT CHILL' : 'TURN IT UP';
+      dateS.key = 'vibe';
+    }
+  }
+  function pickDateOpt(i) {
+    var r = rel(dateS.npc);
+    var correct = dateS.opts[i] === dateS.right;
+    if (r.known.indexOf(dateS.key) < 0) r.known.push(dateS.key); // either way, now you know
+    if (correct) { dateS.score++; dateS.flash = 70; dateS.flashTxt = 'They light up!'; sfx.hit(); }
+    else { dateS.flash = 70; dateS.flashTxt = '...crickets.'; sfx.miss(); }
+    dateS.round++;
+    if (dateS.round > 2) dateS.doneT = 80;
+    else buildDateRound();
+  }
+  function finishDate() {
+    var id = dateS.npc, s = dateS.score, venue = dateS.venue;
+    var delta = [-4, 4, 9, 15, 18][Math.min(4, s)];
+    bumpRel(id, delta);
+    rel(id).dated = true;
+    witness('date', id);
+    G.minF += 90; G.energy = Math.max(0, G.energy - 10);
+    G.mode = venue === 'beach' ? 'world' : 'room';
+    dateS = null;
+    var lines = s >= 3 ? ['Best. Date. On the strip.', 'Text me. Like, immediately.'] :
+      (s >= 2 ? ['That was really nice.', 'We should do this again sometime.'] :
+        (s >= 1 ? ['Well... the ' + (venue === 'beach' ? 'sunset' : 'food') + ' was nice.', 'See you around, I guess.'] :
+          ['You don\'t know me at all, huh.', 'I\'m calling it a night.']));
+    npcSay(id, lines, delta);
+    save();
+  }
+  function updateDate() {
+    if (dateS.flash > 0) dateS.flash--;
+    if (dateS.doneT > 0) { if (--dateS.doneT === 0) finishDate(); return; }
+    if (wasPressed(['ArrowUp', 'KeyW'])) { dateS.sel = (dateS.sel + dateS.opts.length - 1) % dateS.opts.length; sfx.blip(); }
+    if (wasPressed(['ArrowDown', 'KeyS'])) { dateS.sel = (dateS.sel + 1) % dateS.opts.length; sfx.blip(); }
+    if (actionPressed()) pickDateOpt(dateS.sel);
+    for (var t = 0; t < taps.length; t++) {
+      for (var i = 0; i < dateS.opts.length; i++) {
+        if (Math.abs(taps[t].y - (96 + i * 13)) < 6) {
+          if (dateS.sel === i) pickDateOpt(i); else { dateS.sel = i; sfx.blip(); }
+        }
+      }
+    }
+    taps.length = 0;
+  }
+  function drawDate() {
+    var ph = phase();
+    if (dateS.venue === 'beach') {
+      drawBackdrop(ph, 200, true);
+      drawGroundBands(PHASES[ph], 60, 130);
+    } else if (dateS.venue === 'diner') { drawRoomShell(ROOMS.diner); drawDinerProps(); }
+    else { drawRoomShell(ROOMS.club); drawClubProps(); }
+    ctx.fillStyle = 'rgba(8,1,22,0.62)'; ctx.fillRect(0, 0, W, H);
+    var def = NPCS[dateS.npc];
+    txt('DATE at ' + VENUES[dateS.venue], W / 2, 20, PAL.P, 'center', 'bold 10px monospace');
+    // hearts for score
+    for (var h = 0; h < 4; h++) {
+      txt('<3', 130 + h * 18, 34, h < dateS.score ? '#ff7f9e' : '#3b2a52', 'left', 'bold 8px monospace');
+    }
+    // the two of you
+    drawPerson(HUM_IDLE, playerPal(), 116, 68, false, G.hair, hairColor());
+    drawPerson(HUM_IDLE, pal4(def.hair, def.skin, def.top, def.legs), 204, 68, true, def.hairArt, def.hair);
+    if (dateS.doneT > 0) {
+      txt(dateS.flashTxt, W / 2, 100, PAL.Y, 'center', 'bold 10px monospace');
+    } else {
+      txt(dateS.q, W / 2, 84, PAL.W, 'center');
+      for (var i = 0; i < dateS.opts.length; i++) {
+        var sel = i === dateS.sel;
+        txt((sel ? '> ' : '  ') + dateS.opts[i], W / 2, 96 + i * 13, sel ? PAL.C : '#b89ad0', 'center', sel ? 'bold 8px monospace' : '8px monospace');
+      }
+    }
+    if (dateS.flash > 0 && dateS.doneT === 0) {
+      txt(dateS.flashTxt, W / 2, 160, dateS.flashTxt.indexOf('light') >= 0 || dateS.flashTxt.indexOf('LOVES') >= 0 ? PAL.Y : '#9a8ac0', 'center', 'bold 8px monospace');
+    }
+  }
+
+  // ---------- beach volleyball ----------
+  var NET_SPOT = { c: 24.5, r: 8.5 };
+  var volley = null;
+  function startVolley(skin) {
+    if (G.energy < 10) { showToast('Too wiped out to play!'); sfx.err(); return; }
+    G.energy -= 10;
+    volley = { skin: skin || 'volley', phase: 'serve', t: 0, dur: 88, zone: 0, rally: 0, misses: 0 };
+    G.mode = 'volley';
+    sfx.ding();
+  }
+  function endVolley() {
+    var r = volley.rally, hoops = volley.skin === 'hoops';
+    var repGain = r >= 15 ? 3 : (r >= 8 ? 2 : (r >= 3 ? 1 : 0));
+    G.rep += repGain;
+    G.mode = 'world';
+    var lines = [(hoops ? r + ' buckets!' : 'Rally of ' + r + '!') + ' +' + repGain + ' REP.'];
+    if (hoops && r >= 3 && npcState.dre && npcState.dre.scene === 'world' && npcState.dre.dist === 'palms') {
+      bumpRel('dre', 4);
+      lines.push('Dre saw the whole thing. Respect earned.');
+    }
+    if (isBeachDay() && r >= 3) {
+      var ids = worldNpcs();
+      for (var i = 0; i < ids.length; i++) bumpRel(ids[i], 3);
+      if (ids.length) lines.push('The whole beach watched. Everyone +3 <3');
+      witness('volley', ids[0] || 'kai');
+    }
+    sayLines(hoops ? 'THE COURT' : 'BEACH CROWD', lines);
+    G.minF += 45;
+    volley = null; save();
+  }
+  function updateVolley() {
+    if (wasPressed(['Escape'])) { endVolley(); return; }
+    volley.t++;
+    // taps: thirds = zones
+    for (var tp = 0; tp < taps.length; tp++) {
+      var zone = Math.floor(taps[tp].x / (W / 3));
+      pressed.push(ORDER_KEYS[Math.max(0, Math.min(2, zone))]);
+    }
+    taps.length = 0;
+    if (volley.phase === 'serve') {
+      if (volley.t > 26) { volley.phase = 'fly'; volley.t = 0; volley.zone = Math.floor(Math.random() * 3); }
+      return;
+    }
+    if (volley.phase === 'return') {
+      if (volley.t > 24) { volley.phase = 'fly'; volley.t = 0; volley.zone = Math.floor(Math.random() * 3); }
+      return;
+    }
+    // fly phase: hit the right zone in the landing window
+    var frac = volley.t / volley.dur;
+    for (var i = 0; i < 3; i++) {
+      if (wasPressed([ORDER_KEYS[i]])) {
+        if (i === volley.zone && frac > 0.55) {
+          volley.rally++; sfx.hit();
+          volley.dur = Math.max(42, volley.dur - 4);
+          volley.phase = 'return'; volley.t = 0;
+        } else {
+          volley.misses++; sfx.miss();
+          volley.phase = 'serve'; volley.t = 0;
+        }
+        break;
+      }
+    }
+    if (volley.phase === 'fly' && volley.t >= volley.dur) {
+      volley.misses++; sfx.miss();
+      volley.phase = 'serve'; volley.t = 0;
+    }
+    if (volley.misses >= 3) endVolley();
+  }
+  function drawVolley() {
+    var ph = phase();
+    drawBackdrop(ph, 200, true);
+    drawGroundBands(PHASES[ph], 60, 130, volley.skin === 'hoops' ? 'hood' : 'beach');
+    ctx.fillStyle = 'rgba(8,1,22,0.35)'; ctx.fillRect(0, 0, W, H);
+    var hoops = volley.skin === 'hoops';
+    txt(hoops ? 'PALMS STREETBALL' : 'BEACH VOLLEYBALL', W / 2, 20, PAL.Y, 'center', 'bold 10px monospace');
+    txt((hoops ? 'BUCKETS ' : 'RALLY ') + volley.rally, 60, 36, PAL.C, 'left');
+    for (var m = 0; m < 3; m++) txt('x', 246 + m * 10, 36, m < volley.misses ? PAL.P : '#3b2a52', 'left', 'bold 8px monospace');
+    if (hoops) {
+      // backboard + rim
+      ctx.fillStyle = '#8a8a9e'; ctx.fillRect(158, 52, 4, 34);
+      ctx.fillStyle = PAL.W; ctx.fillRect(146, 44, 28, 14);
+      ctx.fillStyle = PAL.P; ctx.fillRect(152, 56, 16, 3);
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fillRect(153, 59, 1, 5); ctx.fillRect(159, 59, 1, 5); ctx.fillRect(166, 59, 1, 5);
+    } else {
+      ctx.fillStyle = '#d8cba0'; ctx.fillRect(60, 74, 3, 30); ctx.fillRect(258, 74, 3, 30);
+      ctx.fillStyle = PAL.W;
+      for (var nx = 63; nx < 258; nx += 4) ctx.fillRect(nx, 76, 2, 1);
+      for (var nx2 = 63; nx2 < 258; nx2 += 4) ctx.fillRect(nx2 + 2, 82, 2, 1);
+    }
+    // zones on the near sand
+    var ZX = [90, 160, 230];
+    for (var z = 0; z < 3; z++) {
+      ctx.fillStyle = volley.phase === 'fly' && volley.zone === z && volley.t / volley.dur > 0.55 ? PAL.C : '#5a4a80';
+      ctx.fillRect(ZX[z] - 14, 138, 28, 2);
+      txt(['<', 'v', '>'][z], ZX[z], 152, PAL.Y, 'center', 'bold 10px monospace');
+    }
+    // opponent across the way
+    var kd = hoops ? NPCS.dre : NPCS.kai;
+    drawPerson(HUM_IDLE, pal4(kd.hair, kd.skin, kd.top, kd.legs), 160 + Math.round(Math.sin(frame * 0.05) * 30), 72, false, kd.hairArt, kd.hair);
+    // you
+    drawPerson(personArt(true, frame, false), playerPal(), 160, 168, false, G.hair, hairColor());
+    // ball
+    if (volley.phase === 'fly') {
+      var f2 = volley.t / volley.dur;
+      var bx = 160 + (ZX[volley.zone] - 160) * f2;
+      var by = 70 + (134 - 70) * f2 - Math.sin(Math.PI * f2) * 34;
+      ctx.fillStyle = 'rgba(5,0,15,0.3)';
+      ctx.fillRect(Math.round(160 + (ZX[volley.zone] - 160) * f2) - 2, 136, 5, 2);
+      ctx.fillStyle = PAL.W;
+      ctx.fillRect(Math.round(bx) - 2, Math.round(by) - 2, 5, 5);
+      ctx.fillStyle = PAL.P; ctx.fillRect(Math.round(bx) - 2, Math.round(by), 5, 1);
+    } else {
+      txt(volley.phase === 'serve' ? (hoops ? 'DRE CHECKS UP...' : 'KAI SERVES...') : (hoops ? 'SWISH!' : 'NICE!'), W / 2, 120, PAL.W, 'center');
+    }
+    txt('hit LEFT / DOWN / RIGHT as it lands (tap thirds)', W / 2, 174, '#9a8ac0', 'center');
+  }
+
+  // ---------- the phone: contacts, texts, Spark, Chirp ----------
+  var phone = null;
+  function openPhone() { phone = { app: 'home', sel: 0, cIdx: 0, spIdx: 0, reply: null, feedOff: 0, thread: null }; sfx.blip(); }
+  function metContacts() {
+    return Object.keys(NPCS).filter(function (id) { return G.rel[id] && (G.rel[id].v > 0 || G.rel[id].matched); });
+  }
+  function textable(id) { return relTier(id) >= 1 || rel(id).matched; }
+  var PHONE_APPS = ['CONTACTS', 'TEXTS', 'SPARK', 'CHIRP', 'EVENTS', 'CLOSE'];
+  function updatePhone() {
+    if (wasPressed(['KeyP'])) { phone = null; return; } // P toggles the phone shut from anywhere
+    var up = wasPressed(['ArrowUp', 'KeyW']), dn = wasPressed(['ArrowDown', 'KeyS']);
+    var lt = wasPressed(['ArrowLeft', 'KeyA']), rt = wasPressed(['ArrowRight', 'KeyD']);
+    var ok = actionPressed(), esc = wasPressed(['Escape']);
+    // taps: inside phone rows select/confirm; outside closes
+    for (var t = 0; t < taps.length; t++) {
+      var tp = taps[t];
+      if (tp.x < 100 || tp.x > 220) { phone = null; taps.length = 0; return; }
+      var row = Math.floor((tp.y - 40) / 13);
+      if (phone.app === 'spark') { if (tp.x < 160) lt = true; else rt = true; }
+      else if (row >= 0) {
+        if (phone.sel === row) ok = true; else { phone.sel = row; sfx.blip(); }
+      }
+    }
+    taps.length = 0;
+    if (phone.reply) { if (ok || esc) phone.reply = null; return; }
+    if (phone.app === 'home') {
+      if (up) phone.sel = (phone.sel + PHONE_APPS.length - 1) % PHONE_APPS.length;
+      if (dn) phone.sel = (phone.sel + 1) % PHONE_APPS.length;
+      if (esc) { phone = null; return; }
+      if (ok) {
+        var app = PHONE_APPS[phone.sel];
+        if (!app) return;
+        if (app === 'CLOSE') { phone = null; return; }
+        phone.app = app.toLowerCase(); phone.sel = 0; sfx.blip();
+      }
+    } else if (esc && !phone.thread) { phone.app = 'home'; phone.sel = 0; }
+    else if (phone.app === 'contacts') {
+      var list = metContacts();
+      if (up && list.length) phone.sel = (phone.sel + list.length - 1) % list.length;
+      if (dn && list.length) phone.sel = (phone.sel + 1) % list.length;
+    } else if (phone.app === 'texts') {
+      if (phone.thread) { updateThread(up, dn, ok, esc); return; }
+      var tl = metContacts();
+      if (up && tl.length) phone.sel = (phone.sel + tl.length - 1) % tl.length;
+      if (dn && tl.length) phone.sel = (phone.sel + 1) % tl.length;
+      if (ok && tl.length) {
+        var id = tl[phone.sel % tl.length];
+        if (!textable(id)) { phone.reply = [NPCS[id].name + ' hasn\'t given you', 'their number yet.', 'Get closer IRL (or Spark).']; sfx.err(); }
+        else { phone.thread = id; phone.sel = 0; sfx.blip(); }
+      }
+    } else if (phone.app === 'spark') {
+      var cands = Object.keys(NPCS).filter(function (id) { return !rel(id).matched; });
+      if (!cands.length) { if (ok || esc) { phone.app = 'home'; phone.sel = 0; } return; }
+      phone.spIdx = phone.spIdx % cands.length;
+      var sid = cands[phone.spIdx];
+      if (lt) { phone.spIdx = (phone.spIdx + 1) % cands.length; sfx.blip(); }
+      if (rt || ok) {
+        var r = rel(sid);
+        if (r.sparkDay === G.day) { phone.reply = ['Easy! You already liked', 'this profile today.']; }
+        else {
+          r.sparkDay = G.day;
+          if (r.v >= 10 || Math.random() < 0.25 + coolStat() * 0.1) {
+            r.matched = true; bumpRel(sid, 4);
+            if (r.known.indexOf('topic') < 0) r.known.push('topic');
+            phone.reply = ['*** IT\'S A SPARK! ***', NPCS[sid].name + ' matched with you!', 'You can text them now.'];
+            sfx.heart(); save();
+          } else {
+            phone.reply = [NPCS[sid].name + ' left you on read.', 'Maybe raise your COOL...']; sfx.err();
+          }
+        }
+      }
+    } else if (phone.app === 'chirp') {
+      if (up) phone.feedOff = Math.max(0, phone.feedOff - 1);
+      if (dn) phone.feedOff = Math.min(Math.max(0, G.feed.length - 4), phone.feedOff + 1);
+    }
+  }
+  function updateThread(up, dn, ok, esc) {
+    var id = phone.thread;
+    var acts = ['TEXT A VIBE', 'INVITE: DINER $' + VENUE_COST.diner, 'INVITE: BEACH', 'INVITE: CLUB $' + VENUE_COST.club, 'BACK'];
+    if (esc) { phone.thread = null; phone.sel = 0; return; }
+    if (up) phone.sel = (phone.sel + acts.length - 1) % acts.length;
+    if (dn) phone.sel = (phone.sel + 1) % acts.length;
+    if (!ok) return;
+    var pick = acts[phone.sel];
+    if (!pick) return;
+    if (pick === 'BACK') { phone.thread = null; phone.sel = 0; return; }
+    if (pick === 'TEXT A VIBE') {
+      if (!coolFor(id, 'text')) { phone.reply = ['(read 2 min ago)', 'Give them a beat to reply!']; return; }
+      bumpRel(id, 2);
+      var vibes = ['ok that made me smile', 'lol stop it (don\'t stop)', 'thinking about the strip rn', 'you\'re trouble. good trouble.'];
+      phone.reply = [NPCS[id].name + ':', '"' + vibes[rel(id).li % vibes.length] + '"', '(+2 <3)'];
+      sfx.heart(); save();
+      return;
+    }
+    var venue = pick.indexOf('DINER') >= 0 ? 'diner' : (pick.indexOf('BEACH') >= 0 ? 'beach' : 'club');
+    if (rel(id).v < 25) { phone.reply = [NPCS[id].name + ':', '"a date? we barely know', 'each other irl! chat me up"']; sfx.err(); return; }
+    if (G.cash < VENUE_COST[venue]) { phone.reply = ['Your wallet says no.', 'Work a shift first!']; sfx.err(); return; }
+    scheduleDate(id, venue);
+    phone.reply = [NPCS[id].name + ':', '"' + (NPC_META[id].fav === venue ? 'my FAVORITE place! omw' : 'see you there!') + ' ' + (venue === 'club' ? '(after 8!)' : '') + '"',
+      'They\'re heading there now.'];
+    sfx.ding();
+  }
+  function drawPhone() {
+    if (!phone) return;
+    // bezel + screen
+    ctx.fillStyle = '#0a0014'; ctx.fillRect(98, 6, 124, 168);
+    ctx.fillStyle = PAL.P; ctx.fillRect(98, 6, 124, 1);
+    ctx.fillStyle = '#120430'; ctx.fillRect(102, 14, 116, 152);
+    ctx.fillStyle = '#2b1b3d'; ctx.fillRect(148, 9, 24, 3);
+    txt(clockStr(), 160, 24, '#9a8ac0', 'center');
+    var y0 = 40;
+    if (phone.reply) {
+      for (var rl = 0; rl < phone.reply.length; rl++) txt(phone.reply[rl], 160, 70 + rl * 12, rl === 0 ? PAL.C : PAL.W, 'center');
+      txt('E: ok', 160, 150, '#9a8ac0', 'center');
+      return;
+    }
+    if (phone.app === 'home') {
+      txt('* STRIPPHONE *', 160, y0 - 4, PAL.C, 'center', 'bold 8px monospace');
+      for (var i = 0; i < PHONE_APPS.length; i++) {
+        var sel = phone.sel === i;
+        txt((sel ? '> ' : '  ') + PHONE_APPS[i], 116, y0 + 14 + i * 13, sel ? PAL.W : '#b89ad0');
+      }
+      txt('P/ESC: close', 160, 158, '#9a8ac0', 'center');
+    } else if (phone.app === 'contacts') {
+      txt('CONTACTS', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
+      var list = metContacts();
+      if (!list.length) txt('Go meet people!', 160, 80, '#9a8ac0', 'center');
+      for (var c = 0; c < list.length; c++) {
+        var id = list[c], sel2 = phone.sel % Math.max(1, list.length) === c;
+        txt((sel2 ? '>' : ' ') + NPCS[id].name, 106, y0 + 12 + c * 13, sel2 ? PAL.W : '#b89ad0');
+        txt(Math.floor(rel(id).v) + '%', 216, y0 + 12 + c * 13, rel(id).steady ? '#ff7f9e' : PAL.C, 'right');
+      }
+      if (list.length) {
+        var cid = list[phone.sel % list.length], kn = rel(cid).known, meta = NPC_META[cid];
+        var likeStr = ['topic', 'food', 'vibe'].map(function (k) {
+          return kn.indexOf(k) >= 0 ? (k === 'vibe' ? (meta.likes.vibe === 'hype' ? 'HYPE' : 'CHILL') : meta.likes[k]) : '???';
+        }).join(' · ');
+        var cpn = npcPartner(cid);
+        txt(TIER_NAMES[relTier(cid)] + (cpn && cpn !== 'you' ? ' · W/ ' + NPCS[cpn].name : ''), 160, 140, '#ff7f9e', 'center');
+        txt(likeStr, 160, 152, PAL.Y, 'center');
+      }
+    } else if (phone.app === 'texts') {
+      if (phone.thread) {
+        var tid = phone.thread;
+        txt(NPCS[tid].name, 160, y0 - 4, PAL.P, 'center', 'bold 8px monospace');
+        var acts = ['TEXT A VIBE', 'INVITE: DINER $' + VENUE_COST.diner, 'INVITE: BEACH', 'INVITE: CLUB $' + VENUE_COST.club, 'BACK'];
+        for (var a = 0; a < acts.length; a++) {
+          var sa = phone.sel === a;
+          txt((sa ? '> ' : '  ') + acts[a], 106, y0 + 12 + a * 13, sa ? PAL.W : '#b89ad0');
+        }
+        if (G.pendingDate) txt('date set: ' + VENUES[G.pendingDate.venue], 160, 150, PAL.Y, 'center');
+      } else {
+        txt('TEXTS', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
+        var tl = metContacts();
+        if (!tl.length) txt('No numbers yet!', 160, 80, '#9a8ac0', 'center');
+        for (var t2 = 0; t2 < tl.length; t2++) {
+          var sel3 = phone.sel % Math.max(1, tl.length) === t2;
+          txt((sel3 ? '>' : ' ') + NPCS[tl[t2]].name, 106, y0 + 12 + t2 * 13, sel3 ? PAL.W : '#b89ad0');
+          txt(textable(tl[t2]) ? 'msg' : 'no #', 216, y0 + 12 + t2 * 13, textable(tl[t2]) ? PAL.C : '#5a4a80', 'right');
+        }
+      }
+    } else if (phone.app === 'spark') {
+      txt('SPARK', 160, y0 - 4, PAL.P, 'center', 'bold 8px monospace');
+      var cands = Object.keys(NPCS).filter(function (id) { return !rel(id).matched; });
+      if (!cands.length) { txt('You sparked everyone.', 160, 80, PAL.C, 'center'); txt('Legend.', 160, 92, PAL.C, 'center'); return; }
+      var sid = cands[phone.spIdx % cands.length], sd = NPCS[sid];
+      ctx.save(); ctx.translate(146, 44); ctx.scale(2, 2);
+      drawSprite(HUM_IDLE, pal4(sd.hair, sd.skin, sd.top, sd.legs), 0, 0, false);
+      drawSprite(HAIRS[sd.hairArt], { H: sd.hair, K: PAL.K }, 0, 0, false);
+      ctx.restore();
+      txt(sd.name, 160, 90, PAL.W, 'center', 'bold 8px monospace');
+      txt('into: ' + NPC_META[sid].likes.topic, 160, 102, PAL.Y, 'center');
+      var bio = NPC_META[sid].bio;
+      txt(bio.slice(0, 24), 160, 114, '#b89ad0', 'center');
+      if (bio.length > 24) txt(bio.slice(24), 160, 124, '#b89ad0', 'center');
+      txt('< pass        like >', 160, 148, PAL.C, 'center');
+    } else if (phone.app === 'events') {
+      txt('THIS WEEK', 160, y0 - 4, PAL.Y, 'center', 'bold 8px monospace');
+      var ey = y0 + 12;
+      for (var ed = 0; ed < 4; ed++) {
+        var dd = G.day + ed, evd = eventFor(dd), wet = isRainy(dd);
+        var tag = (ed === 0 ? 'TODAY' : dayName(dd)) + (wet ? ' · RAIN' : '');
+        txt(tag, 106, ey, ed === 0 ? PAL.C : '#9a8ac0');
+        if (evd) {
+          var off = wet && evd.key === 'beach';
+          txt(evd.name + (off ? ' - OFF' : ''), 106, ey + 10, off ? '#5a4a80' : PAL.P);
+          txt(off ? 'rained out, sorry' : evd.desc.slice(0, 27), 106, ey + 19, '#b89ad0');
+          ey += 33;
+        } else {
+          txt(wet ? 'stay in, text someone' : 'just vibes', 106, ey + 10, '#5a4a80');
+          ey += 24;
+        }
+      }
+    } else if (phone.app === 'chirp') {
+      txt('# CHIRP', 160, y0 - 4, PAL.C, 'center', 'bold 8px monospace');
+      var posts = G.feed.slice().reverse().slice(phone.feedOff, phone.feedOff + 4);
+      if (!posts.length) txt('Quiet strip today...', 160, 80, '#9a8ac0', 'center');
+      for (var p2 = 0; p2 < posts.length; p2++) {
+        var py = y0 + 10 + p2 * 30;
+        txt('@' + posts[p2].who, 106, py, PAL.P);
+        txt(posts[p2].text.slice(0, 27), 106, py + 9, PAL.W);
+        if (posts[p2].text.length > 27) txt(posts[p2].text.slice(27, 54), 106, py + 18, PAL.W);
+      }
+    }
+  }
+
+  // ---------- sleep ----------
+  function updateSleep() {
+    sleepT++;
+    if (sleepT === 60) {
+      G.day++; G.minF = 8 * 60; G.energy = 100;
+    }
+    if (sleepT > 130) {
+      sleepT = -1;
+      onNewDay();
+      save();
+    }
+  }
+  function drawSleep(base) {
+    base();
+    var a = sleepT < 60 ? sleepT / 60 : (sleepT > 90 ? 1 - (sleepT - 90) / 40 : 1);
+    ctx.fillStyle = 'rgba(5,0,15,' + Math.min(1, a).toFixed(2) + ')';
+    ctx.fillRect(0, 0, W, H);
+    if (sleepT >= 55 && sleepT <= 95) {
+      txt('DAY ' + G.day, W / 2, 90, PAL.C, 'center', 'bold 16px monospace');
+    }
+  }
+
+  // ---------- world drawing (diagonal iso) ----------
+  function cam() {
+    return {
+      x: Math.max(-180, Math.min(240, isoX(player.x, player.y) - W / 2)),
+      y: Math.max(-40, Math.min(230, isoY(player.x, player.y) - 104))
+    };
+  }
+
+  function drawBackdrop(ph, camX, skipHorizon) {
+    var p = PHASES[ph];
+    var bandH = Math.ceil(120 / 8);
+    for (var i = 0; i < 8; i++) {
+      ctx.fillStyle = p.sky[i];
+      ctx.fillRect(0, i * bandH, W, bandH);
+    }
+    if (p.stars) {
+      var r = mulberry32(7);
+      for (var s = 0; s < 50; s++) {
+        var sx = Math.floor(r() * W), sy = Math.floor(r() * 90);
+        if (Math.sin(frame * 0.05 + s) > -0.5) {
+          ctx.fillStyle = Math.sin(frame * 0.05 + s) > 0.7 ? '#ffffff' : '#7b6ba8';
+          ctx.fillRect(sx, sy, 1, 1);
+        }
+      }
+    }
+    var h = hour();
+    if (ph === 'day') {
+      var sunX = 50 + ((h - 7 + (G.minF % 60) / 60) / 10) * 220;
+      ctx.fillStyle = '#fff7c9';
+      ctx.beginPath ? 0 : 0;
+      for (var y = -7; y <= 7; y++) {
+        var half = Math.floor(Math.sqrt(49 - y * y));
+        ctx.fillRect(Math.round(sunX) - half, 28 + y, half * 2, 1);
+      }
+      ctx.fillStyle = '#ffe97a';
+      for (var y2 = -5; y2 <= 5; y2++) {
+        var half2 = Math.floor(Math.sqrt(25 - y2 * y2));
+        ctx.fillRect(Math.round(sunX) - half2, 28 + y2, half2 * 2, 1);
+      }
+    } else if (ph === 'dusk') {
+      var cx = 240, cy = 118, rr = 34;
+      for (var yy = -rr; yy < 0; yy++) {
+        var sy2 = cy + yy;
+        var slot = -yy;
+        if (slot < 24 && (sy2 % Math.max(2, Math.floor(slot / 3) + 2)) === 0) continue;
+        var hf = Math.floor(Math.sqrt(rr * rr - yy * yy));
+        var f = (-yy) / rr;
+        ctx.fillStyle = f > 0.66 ? '#ffd319' : (f > 0.33 ? '#ff8c1a' : '#ff2975');
+        ctx.fillRect(cx - hf, sy2, hf * 2, 1);
+      }
+    } else {
+      // moon
+      var mx = 252, my = 26;
+      ctx.fillStyle = '#e8e4f8';
+      for (var ym = -6; ym <= 6; ym++) {
+        var hm = Math.floor(Math.sqrt(36 - ym * ym));
+        ctx.fillRect(mx - hm, my + ym, hm * 2, 1);
+      }
+      ctx.fillStyle = '#b8b2d8';
+      ctx.fillRect(mx - 2, my - 1, 2, 2); ctx.fillRect(mx + 2, my + 2, 2, 1);
+    }
+    if (skipHorizon) return;
+    // distant skyline, slight parallax
+    var off = Math.floor(camX * 0.1) % 500;
+    ctx.fillStyle = ph === 'day' ? '#5a9fc4' : (ph === 'dusk' ? '#3b1157' : '#1a0838');
+    for (var k = 0; k <= 1; k++) {
+      for (var b = 0; b < SKYLINE.length; b++) {
+        var bl = SKYLINE[b], bx = bl.x - off + k * 500;
+        if (bx > W || bx + bl.w < 0) continue;
+        ctx.fillRect(Math.round(bx), 118 - bl.h, bl.w, bl.h);
+      }
+    }
+    // sliver of sea behind everything
+    ctx.fillStyle = p.sea; ctx.fillRect(0, 118, W, 8);
+    ctx.fillStyle = p.seaHi; ctx.fillRect(0, 118, W, 1);
+  }
+
+  // the whole ground is diagonal bands: row r boundary is the line y = x/2 + 16r (world px)
+  // per-phase tints for the non-beach lower bands
+  var GRASS = { day: '#4aa85a', dusk: '#37714a', night: '#1e3d33' };
+  var GRASS_HI = { day: '#63c26f', dusk: '#458a58', night: '#2b523f' };
+  var LOT = { day: '#6a6a7e', dusk: '#4d4a63', night: '#2f2b45' };
+  function drawGroundBands(p, camX, camY, style) {
+    style = style || 'beach';
+    var ph = phase();
+    for (var sx = 0; sx < W; sx++) {
+      var wx = sx + camX;
+      function ry(r) { return Math.round(wx / 2 + TILE_HH * 2 * r - camY); }
+      var yTop = ry(0), ySide = ry(3), yStreet = ry(4), yProm = ry(6), ySand = ry(7), yWater = ry(9.7), yBot = H;
+      // back pavement (behind buildings)
+      ctx.fillStyle = p.walkLine; ctx.fillRect(sx, yTop, 1, Math.max(0, ySide - yTop));
+      // sidewalk
+      ctx.fillStyle = p.walk; ctx.fillRect(sx, ySide, 1, Math.max(0, yStreet - ySide));
+      // street
+      ctx.fillStyle = '#2b2438'; ctx.fillRect(sx, yStreet, 1, Math.max(0, yProm - yStreet));
+      // near sidewalk / promenade (checker)
+      var cAt = wx / (TILE_HW * 2) + 6.5;
+      ctx.fillStyle = Math.floor(cAt) % 2 === 0 ? p.walk : p.walkLine;
+      ctx.fillRect(sx, yProm, 1, Math.max(0, ySand - yProm));
+      if (style === 'beach') {
+        ctx.fillStyle = p.sand; ctx.fillRect(sx, ySand, 1, Math.max(0, yWater - ySand));
+        ctx.fillStyle = p.water; ctx.fillRect(sx, yWater, 1, Math.max(0, yBot - yWater));
+      } else if (style === 'city') {
+        // pocket park strip, then parking lot dark
+        ctx.fillStyle = GRASS[ph]; ctx.fillRect(sx, ySand, 1, Math.max(0, yWater - ySand));
+        ctx.fillStyle = LOT[ph]; ctx.fillRect(sx, yWater, 1, Math.max(0, yBot - yWater));
+        if (((wx * 11) % 53 + 53) % 53 === 0) {
+          ctx.fillStyle = GRASS_HI[ph]; ctx.fillRect(sx, ySand + 2 + ((wx * 5 % 15) + 15) % 15, 1, 2);
+        }
+      } else { // hood: front yards, then a long fence line
+        ctx.fillStyle = GRASS[ph]; ctx.fillRect(sx, ySand, 1, Math.max(0, yWater - ySand));
+        ctx.fillStyle = '#241d33'; ctx.fillRect(sx, yWater, 1, Math.max(0, yBot - yWater));
+        // chain-link glint
+        if ((wx % 6 + 6) % 6 === 0) { ctx.fillStyle = 'rgba(200,210,230,0.25)'; ctx.fillRect(sx, yWater, 1, 6); }
+        if (((wx * 11) % 47 + 47) % 47 === 0) {
+          ctx.fillStyle = GRASS_HI[ph]; ctx.fillRect(sx, ySand + 2 + ((wx * 7 % 13) + 13) % 13, 1, 2);
+        }
+      }
+      // street center dashes (diagonal, along the avenue)
+      var cMid = wx / (TILE_HW * 2) + 5;
+      if ((Math.floor(cMid * 2) % 2) === 0) {
+        ctx.fillStyle = '#c9b83f'; ctx.fillRect(sx, ry(5), 1, 1);
+      }
+      // sidewalk seam
+      var cSide = wx / (TILE_HW * 2) + 3.5;
+      if (Math.abs(cSide - Math.round(cSide)) < 0.04) {
+        ctx.fillStyle = p.walkLine; ctx.fillRect(sx, ySide, 1, Math.max(0, yStreet - ySide));
+      }
+      // curb lines
+      ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(sx, yStreet, 1, 1);
+      ctx.fillStyle = 'rgba(10,0,20,0.3)'; ctx.fillRect(sx, yProm, 1, 1);
+      // foam edge, lapping
+      var lap = Math.round(Math.sin(frame * 0.04 + wx * 0.05) * 1.5);
+      ctx.fillStyle = p.foam; ctx.fillRect(sx, yWater + lap, 1, 1);
+      // water sparkle
+      if (((sx * 7 + Math.floor(frame / 8)) % 53) === 0) {
+        ctx.fillStyle = p.seaHi; ctx.fillRect(sx, yWater + 6 + (sx % 9), 1, 1);
+      }
+      // sand speckle
+      if (((wx * 13) % 71 + 71) % 71 === 0) {
+        ctx.fillStyle = p.sandHi; ctx.fillRect(sx, ySand + 3 + ((wx * 7 % 13) + 13) % 13, 1, 1);
+      }
+    }
+  }
+
+  // sheared facade along the r=3 line: every column's base sits on y = x/2 + 48
+  function wallBaseY(wxWorld, camY) { return wxWorld / 2 + TILE_HH * 2 * 3 - camY; }
+  function drawBuilding(b, camX, camY, ph) {
+    var p = PHASES[ph];
+    var x0 = Math.round(isoX(b.c0, 3)), x1 = Math.round(isoX(b.c1, 3));
+    var sx0 = x0 - camX, sx1 = x1 - camX;
+    if (sx0 > W || sx1 < 0) return;
+    var h = b.h, ROOF = 22;
+    var from = Math.max(0, Math.floor(sx0)), to = Math.min(W, Math.ceil(sx1));
+    for (var sx = from; sx < to; sx++) {
+      var wx = sx + camX;
+      var base = Math.round(wallBaseY(wx, camY));
+      // roof slab (extends back up-right visually as a band)
+      ctx.fillStyle = b.c2c;
+      ctx.fillRect(sx, base - h - ROOF, 1, ROOF);
+      // wall
+      ctx.fillStyle = b.c1c;
+      ctx.fillRect(sx, base - h, 1, h);
+      // wall top trim + base trim
+      ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fillRect(sx, base - h, 1, 1);
+      ctx.fillStyle = 'rgba(10,0,20,0.4)'; ctx.fillRect(sx, base - 2, 1, 2);
+      // edge fins
+      if (sx - sx0 < 3 || sx1 - sx < 3) {
+        ctx.fillStyle = b.c2c; ctx.fillRect(sx, base - h, 1, h);
+      }
+    }
+    // windows: sheared 6x8 panes along the wall
+    var rw = mulberry32(Math.round(b.c0 * 100));
+    for (var cw = b.c0 + 0.7; cw < b.c1 - 0.5; cw += 1.15) {
+      var isDoorCol = b.door && Math.abs(cw - b.door.c) < 0.75;
+      for (var row = 0; row < Math.floor((h - 18) / 14) + 1; row++) {
+        if (isDoorCol && row === Math.floor((h - 18) / 14)) continue;
+        var lit = rw() < 0.55;
+        for (var col = 0; col < 6; col++) {
+          var wxw = Math.round(isoX(cw, 3)) + col;
+          var sxx = wxw - camX;
+          if (sxx < 0 || sxx >= W) continue;
+          var bb = Math.round(wallBaseY(wxw, camY));
+          if (ph === 'day') ctx.fillStyle = '#d9f2fa';
+          else ctx.fillStyle = lit ? PAL.Y : '#1a0b2e';
+          ctx.fillRect(sxx, bb - h + 12 + row * 14, 1, 8);
+        }
+      }
+    }
+    // night shade over the wall
+    if (p.shade > 0) {
+      for (var sx2 = from; sx2 < to; sx2++) {
+        var base2 = Math.round(wallBaseY(sx2 + camX, camY));
+        ctx.fillStyle = 'rgba(10,0,30,' + p.shade * 0.8 + ')';
+        ctx.fillRect(sx2, base2 - h - ROOF, 1, h + ROOF);
+      }
+    }
+    // door (sheared dark inset)
+    if (b.door) {
+      var dwx = Math.round(isoX(b.door.c, 3));
+      for (var dcol = -8; dcol <= 8; dcol++) {
+        var dsx = dwx + dcol - camX;
+        if (dsx < 0 || dsx >= W) continue;
+        var db = Math.round(wallBaseY(dwx + dcol, camY));
+        ctx.fillStyle = Math.abs(dcol) === 8 ? b.signC : (dcol < -4 ? '#3b2b52' : '#1a0b2e');
+        ctx.fillRect(dsx, db - 24, 1, 24);
+        ctx.fillStyle = b.signC; ctx.fillRect(dsx, db - 25, 1, 1);
+      }
+    }
+    // neon sign, tilted along the avenue
+    var midC = (b.c0 + b.c1) / 2;
+    var sxm = isoX(midC, 3) - camX, sym = wallBaseY(isoX(midC, 3), camY) - h - 10;
+    var flicker = ph !== 'day' && (frame % 97) < 2 && b.sign === 'CLUB FLAMINGO';
+    if (!flicker && sxm > -80 && sxm < W + 80) {
+      ctx.save();
+      ctx.translate(Math.round(sxm), Math.round(sym));
+      ctx.rotate(Math.atan(0.5));
+      ctx.font = 'bold 8px monospace'; ctx.textAlign = 'center';
+      if (ph !== 'day') { ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fillText(b.sign, 1, 1); }
+      ctx.fillStyle = ph === 'day' ? '#5a3b74' : b.signC;
+      ctx.fillText(b.sign, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function drawPalmW(x, baseY, h, ph) {
+    x = Math.round(x);
+    var trunk = ph === 'day' ? '#b07a4a' : (ph === 'dusk' ? '#4a2a52' : PAL.S);
+    var frond = ph === 'day' ? '#2fa05a' : (ph === 'dusk' ? '#3b1157' : PAL.S);
+    ctx.fillStyle = trunk;
+    for (var j = 0; j < h; j++) {
+      var lean = Math.round((j / h) * (j / h) * 4);
+      ctx.fillRect(x + lean, baseY - j, 2, 1);
+    }
+    ctx.fillStyle = frond;
+    var tx = x + 4, ty = baseY - h;
+    var fronds = [[-1, 0], [1, 0], [-1, -1], [1, -1], [0, -1]];
+    for (var f = 0; f < fronds.length; f++) {
+      for (var s = 1; s <= 7; s++) {
+        var fy = ty + fronds[f][1] * Math.floor(s / 2) + Math.floor(s * s / 14);
+        ctx.fillRect(tx + fronds[f][0] * s, fy, 2, 1);
+      }
+    }
+  }
+
+  function drawPerson(art, palette, x, y, flip, hairArt, hairCol) {
+    ctx.fillStyle = 'rgba(5,0,15,0.3)';
+    ctx.fillRect(Math.round(x) - 5, Math.round(y) - 1, 10, 2);
+    drawSprite(art, palette, x - 6, y - 18, flip);
+    if (hairArt && HAIRS[hairArt]) {
+      drawSprite(HAIRS[hairArt], { H: hairCol || '#1b1b29', K: PAL.K }, x - 6, y - 18, flip);
+    }
+  }
+  function personArt(moving, animFrame, dancing) {
+    if (dancing) return Math.floor(frame / 10) % 2 === 0 ? HUM_DANCE : HUM_IDLE;
+    if (!moving) return HUM_IDLE;
+    return Math.floor(animFrame / 8) % 2 === 0 ? HUM_WALK1 : HUM_WALK2;
+  }
+  function playerPal() {
+    var o = outfitById(G.outfit);
+    return pal4(hairColor(), G.skin, o.top, o.legs);
+  }
+
+  function drawWorld() {
+    var ph = phase(), p = PHASES[ph], c = cam(), D = DIST();
+    drawBackdrop(ph, c.x, true);
+    drawGroundBands(p, c.x, c.y, D.style);
+    for (var i = 0; i < D.buildings.length; i++) drawBuilding(D.buildings[i], c.x, c.y, ph);
+    // everything on the ground sorts by its diagonal depth
+    var ents = [];
+    function at(gc, gr) { return { x: isoX(gc, gr) - c.x, y: isoY(gc, gr) - c.y }; }
+    for (var pw = 0; pw < D.palms.length; pw++) {
+      var pm = D.palms[pw], pp = at(pm.c, pm.r);
+      if (pp.x < -24 || pp.x > W + 24) continue;
+      ents.push({ y: pp.y, draw: (function (pp2, k) {
+        return function () { drawPalmW(pp2.x - 4, pp2.y, 26 + (k % 3) * 4, ph); };
+      })(pp, pw) });
+    }
+    // bus stop sign in every district
+    var bus = at(D.bus, 3.6);
+    if (bus.x > -20 && bus.x < W + 20) {
+      ents.push({ y: bus.y, draw: function () {
+        ctx.fillStyle = '#8a8a9e'; ctx.fillRect(bus.x, bus.y - 22, 2, 22);
+        ctx.fillStyle = PAL.Y; ctx.fillRect(bus.x - 5, bus.y - 26, 12, 7);
+        ctx.fillStyle = PAL.K; txt('BUS', bus.x + 1, bus.y - 20, PAL.K, 'center');
+      } });
+    }
+    if (G.district === 'ocean') {
+      var tw = at(TOWEL_SPOT.c, TOWEL_SPOT.r);
+      if (tw.x > -30 && tw.x < W + 30) {
+        ents.push({ y: tw.y, draw: function () {
+          drawSprite(TOWEL, { P: PAL.P, W: PAL.W }, tw.x - 7, tw.y - 2, false);
+          drawUmbrella(tw.x + 16, tw.y - 2, ph);
+        } });
+      }
+      var tow = at(TOWER_SPOT.c, TOWER_SPOT.r);
+      if (tow.x > -40 && tow.x < W + 40) {
+        ents.push({ y: tow.y, draw: function () { drawTower(tow.x - 12, ph, tow.y); } });
+      }
+      var net = at(NET_SPOT.c, NET_SPOT.r);
+      if (net.x > -40 && net.x < W + 40) {
+        ents.push({ y: net.y, draw: function () {
+          ctx.fillStyle = '#d8cba0';
+          ctx.fillRect(net.x - 16, net.y - 16, 2, 16); ctx.fillRect(net.x + 14, net.y - 16, 2, 16);
+          ctx.fillStyle = PAL.W;
+          for (var nx = net.x - 14; nx < net.x + 14; nx += 3) {
+            ctx.fillRect(nx, net.y - 14, 2, 1); ctx.fillRect(nx + 1, net.y - 10, 2, 1);
+          }
+        } });
+      }
+    }
+    if (G.district === 'palms' && D.court) {
+      var ct = at(D.court.c, D.court.r);
+      if (ct.x > -60 && ct.x < W + 60) {
+        ents.push({ y: ct.y - 20, draw: function () {
+          // painted half-court + hoop
+          ctx.fillStyle = 'rgba(40,40,60,0.55)';
+          ctx.fillRect(ct.x - 34, ct.y - 16, 68, 26);
+          ctx.fillStyle = PAL.Y;
+          ctx.fillRect(ct.x - 34, ct.y - 16, 68, 1); ctx.fillRect(ct.x - 34, ct.y + 9, 68, 1);
+          ctx.fillRect(ct.x - 6, ct.y - 6, 12, 1);
+          // hoop pole at the back
+          ctx.fillStyle = '#8a8a9e'; ctx.fillRect(ct.x - 1, ct.y - 44, 2, 28);
+          ctx.fillStyle = PAL.W; ctx.fillRect(ct.x - 7, ct.y - 52, 14, 9);
+          ctx.fillStyle = PAL.P; ctx.fillRect(ct.x - 4, ct.y - 45, 8, 2);
+        } });
+      }
+    }
+    if (G.district === 'downtown') {
+      // street lamps along the avenue
+      for (var lp = 4; lp < D.w; lp += 8) {
+        var lpp = at(lp, 6.2);
+        if (lpp.x < -10 || lpp.x > W + 10) continue;
+        ents.push({ y: lpp.y, draw: (function (q) {
+          return function () {
+            ctx.fillStyle = '#5a5a75'; ctx.fillRect(q.x, q.y - 30, 2, 30);
+            ctx.fillStyle = ph === 'day' ? '#c9c9d8' : PAL.Y;
+            ctx.fillRect(q.x - 2, q.y - 33, 6, 4);
+            if (ph !== 'day') { ctx.fillStyle = 'rgba(255,211,25,0.12)'; ctx.fillRect(q.x - 6, q.y - 30, 14, 26); }
+          };
+        })(lpp) });
+      }
+    }
+    var ids = worldNpcs();
+    for (var n = 0; n < ids.length; n++) {
+      var id = ids[n], st = npcState[id], def = NPCS[id];
+      var np = at(st.x, st.y);
+      if (np.x < -20 || np.x > W + 20) continue;
+      ents.push({ y: np.y, draw: (function (np2, st2, def2) {
+        return function () {
+          drawPerson(personArt(st2.pause <= 0, frame, false),
+            pal4(def2.hair, def2.skin, def2.top, def2.legs), np2.x, np2.y, st2.vx < 0,
+            def2.hairArt, def2.hair);
+        };
+      })(np, st, def) });
+    }
+    var pl = at(player.x, player.y);
+    ents.push({ y: pl.y, draw: function () {
+      drawPerson(personArt(player.moving, player.anim, false), playerPal(), pl.x, pl.y, player.f < 0,
+        G.hair, hairColor());
+    } });
+    ents.sort(function (a, b) { return a.y - b.y; });
+    for (var e = 0; e < ents.length; e++) ents[e].draw();
+    if (isRainy(G.day)) drawRain();
+  }
+
+  function drawRain() {
+    ctx.fillStyle = 'rgba(20,10,60,0.18)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(159,243,255,0.4)';
+    for (var i = 0; i < 70; i++) {
+      var rx = ((i * 37 + frame * 4 + ((i * i) % 13)) % (W + 30)) - 15;
+      var ry = ((i * 53 + frame * 6) % (H + 20)) - 10;
+      ctx.fillRect(rx, ry, 1, 4);
+      ctx.fillRect(rx + 1, ry + 3, 1, 2);
+    }
+  }
+
+  function drawTower(x, ph, baseY) {
+    var by = baseY == null ? 160 : baseY;
+    var body = ph === 'day' ? '#f25a4a' : '#8a2a3d';
+    ctx.fillStyle = '#d8cba0';
+    ctx.fillRect(x + 2, by - 22, 3, 22); ctx.fillRect(x + 19, by - 22, 3, 22);
+    ctx.fillStyle = body; ctx.fillRect(x, by - 34, 24, 14);
+    ctx.fillStyle = PAL.W; ctx.fillRect(x, by - 30, 24, 3);
+    ctx.fillStyle = PAL.K; ctx.fillRect(x + 9, by - 28, 6, 8);
+    ctx.fillStyle = body; ctx.fillRect(x - 2, by - 36, 28, 3);
+  }
+  function drawUmbrella(x, y, ph) {
+    ctx.fillStyle = '#d8d0c0'; ctx.fillRect(x, y - 14, 1, 14);
+    for (var r = 0; r < 4; r++) {
+      ctx.fillStyle = r % 2 === 0 ? PAL.C : PAL.W;
+      ctx.fillRect(x - 7 + r * 4, y - 16, 4, 2);
+    }
+    ctx.fillStyle = PAL.C; ctx.fillRect(x - 5, y - 18, 11, 2);
+  }
+
+  // ---------- room drawing ----------
+  function drawRoomShell(rm) {
+    ctx.fillStyle = rm.wall; ctx.fillRect(0, 0, W, 112);
+    ctx.fillStyle = rm.wallLo; ctx.fillRect(0, 96, W, 16);
+    ctx.fillStyle = rm.floor; ctx.fillRect(0, 112, W, 68);
+    ctx.fillStyle = rm.floorHi;
+    for (var y = 118; y < 180; y += 10) ctx.fillRect(0, y, W, 1);
+    txt(rm.name, W / 2, 14, 'rgba(255,255,255,0.75)', 'center', 'bold 8px monospace');
+    // exit mat
+    ctx.fillStyle = '#1a0b2e'; ctx.fillRect(138, 168, 44, 10);
+    txt('EXIT', 160, 176, PAL.C, 'center');
+  }
+  function drawClubProps() {
+    // dance floor tiles
+    for (var ty = 0; ty < 3; ty++) {
+      for (var tx = 0; tx < 5; tx++) {
+        var hue = (tx + ty + Math.floor(frame / 20)) % 3;
+        ctx.fillStyle = hue === 0 ? '#8c1eff' : (hue === 1 ? '#ff2975' : '#29ffe3');
+        ctx.globalAlpha = 0.35;
+        ctx.fillRect(60 + tx * 18, 118 + ty * 12, 17, 11);
+        ctx.globalAlpha = 1;
+      }
+    }
+    // dj booth
+    ctx.fillStyle = '#0f0322'; ctx.fillRect(132, 88, 56, 24);
+    ctx.fillStyle = PAL.P; ctx.fillRect(132, 88, 56, 2);
+    ctx.fillStyle = PAL.C; ctx.fillRect(138, 96, 10, 6); ctx.fillRect(172, 96, 10, 6);
+    // speakers
+    ctx.fillStyle = '#0f0322'; ctx.fillRect(40, 76, 16, 36); ctx.fillRect(264 - 40, 76, 16, 36);
+    var pump = Math.floor(frame / 10) % 2;
+    ctx.fillStyle = pump ? PAL.P : PAL.D;
+    ctx.fillRect(44, 82, 8, 8); ctx.fillRect(228, 82, 8, 8);
+    ctx.fillRect(45, 96, 6, 6); ctx.fillRect(229, 96, 6, 6);
+    // arcade cabinet
+    drawSprite(ARCADE, { K: PAL.K, U: '#5a1a9e', C: PAL.C, P: PAL.P, Y: PAL.Y, O: PAL.O }, 275, 100, false);
+    // bar
+    ctx.fillStyle = '#2b0a4d'; ctx.fillRect(8, 116, 36, 30);
+    ctx.fillStyle = PAL.C; ctx.fillRect(8, 116, 36, 2);
+  }
+  function drawAptProps() {
+    // window with ocean view
+    ctx.fillStyle = PAL.K; ctx.fillRect(244, 30, 40, 34);
+    var ph = phase(), p = PHASES[ph];
+    ctx.fillStyle = p.sky[4]; ctx.fillRect(246, 32, 36, 18);
+    ctx.fillStyle = p.sea; ctx.fillRect(246, 50, 36, 12);
+    ctx.fillStyle = p.seaHi; ctx.fillRect(246, 50, 36, 1);
+    // bed
+    drawSprite(BED, { K: PAL.K, W: PAL.W, P: PAL.P, D: PAL.D, G: '#5a3b52' }, 52, 108, false);
+    // wardrobe
+    ctx.fillStyle = '#8a5a3b'; ctx.fillRect(158, 74, 26, 40);
+    ctx.fillStyle = '#6d4429'; ctx.fillRect(170, 74, 2, 40);
+    ctx.fillStyle = PAL.Y; ctx.fillRect(166, 92, 2, 3); ctx.fillRect(174, 92, 2, 3);
+    // rug
+    ctx.fillStyle = PAL.C; ctx.globalAlpha = 0.3;
+    ctx.fillRect(120, 130, 60, 20); ctx.globalAlpha = 1;
+    // poster
+    ctx.fillStyle = '#1a0b2e'; ctx.fillRect(96, 34, 22, 28);
+    ctx.fillStyle = PAL.P; ctx.fillRect(98, 44, 18, 1);
+    ctx.fillStyle = PAL.Y; ctx.fillRect(102, 38, 10, 5);
+    // your decor collection
+    if (G.decor.indexOf('lava') >= 0) {
+      ctx.fillStyle = '#3b2a52'; ctx.fillRect(214, 102, 8, 12);
+      var blob = Math.floor(frame / 25) % 3;
+      ctx.fillStyle = PAL.O; ctx.fillRect(216, 105 + blob * 2, 4, 4);
+      ctx.fillStyle = PAL.Y; ctx.fillRect(217, 106 + blob * 2, 2, 2);
+    }
+    if (G.decor.indexOf('flam') >= 0) {
+      var fl = (frame % 80) < 6 ? '#8a2a5c' : PAL.P;
+      ctx.fillStyle = fl;
+      ctx.fillRect(132, 40, 2, 12); ctx.fillRect(130, 36, 8, 6);
+      ctx.fillRect(136, 34, 3, 3); ctx.fillRect(132, 52, 1, 8); ctx.fillRect(135, 52, 1, 8);
+      ctx.fillStyle = PAL.C; ctx.fillRect(139, 35, 2, 1);
+    }
+    if (G.decor.indexOf('stereo') >= 0) {
+      ctx.fillStyle = PAL.K; ctx.fillRect(24, 100, 22, 14);
+      ctx.fillStyle = '#2b2b3d'; ctx.fillRect(26, 102, 18, 10);
+      for (var eq = 0; eq < 4; eq++) {
+        var hgt = 2 + ((frame >> 3) + eq * 3) % 6;
+        ctx.fillStyle = eq % 2 ? PAL.C : PAL.P;
+        ctx.fillRect(28 + eq * 4, 110 - hgt, 2, hgt);
+      }
+    }
+  }
+  function drawDinerProps() {
+    // counter
+    ctx.fillStyle = '#b8452f'; ctx.fillRect(76, 106, 168, 16);
+    ctx.fillStyle = '#d8dce0'; ctx.fillRect(76, 102, 168, 6);
+    // stools
+    for (var s = 0; s < 4; s++) {
+      ctx.fillStyle = PAL.P; ctx.fillRect(96 + s * 40, 132, 12, 4);
+      ctx.fillStyle = '#8a8a9a'; ctx.fillRect(100 + s * 40, 136, 4, 10);
+    }
+    // menu board
+    ctx.fillStyle = PAL.K; ctx.fillRect(120, 30, 80, 30);
+    txt('BURGER $10', 160, 42, PAL.Y, 'center');
+    txt('SMOOTHIE $6', 160, 52, PAL.C, 'center');
+    // pie case
+    ctx.fillStyle = '#9ff3ff'; ctx.globalAlpha = 0.5;
+    ctx.fillRect(210, 90, 26, 12); ctx.globalAlpha = 1;
+    ctx.fillStyle = PAL.Y; ctx.fillRect(214, 96, 6, 4); ctx.fillStyle = PAL.P; ctx.fillRect(224, 96, 6, 4);
+  }
+  function drawShopProps() {
+    // racks with the three outfits
+    for (var i = 1; i < OUTFITS.length; i++) {
+      var o = OUTFITS[i], mx = 60 + (i - 1) * 60;
+      ctx.fillStyle = '#c9c2d8'; ctx.fillRect(mx - 12, 70, 2, 44); ctx.fillRect(mx - 12, 70, 26, 2);
+      drawSprite(HUM_IDLE, pal4('#c9c2d8', '#c9c2d8', o.top, o.legs), mx - 6, 76, false);
+      txt('$' + o.price, mx, 104, G.outfits.indexOf(o.id) >= 0 ? '#8a7aa8' : PAL.Y, 'center');
+    }
+    // mirror
+    ctx.fillStyle = '#9ff3ff'; ctx.globalAlpha = 0.6;
+    ctx.fillRect(268, 60, 20, 50); ctx.globalAlpha = 1;
+    ctx.fillStyle = PAL.W; ctx.fillRect(270, 62, 3, 46);
+    // disco light strip
+    for (var d = 0; d < 8; d++) {
+      ctx.fillStyle = d % 2 ? PAL.P : PAL.C;
+      ctx.fillRect(20 + d * 36, 20, 4, 2);
+    }
+  }
+  function drawNewRoomProps() {
+    if (ROOM === 'pizza') {
+      ctx.fillStyle = '#7e302c'; ctx.fillRect(90, 104, 140, 18);
+      ctx.fillStyle = PAL.K; ctx.fillRect(210, 60, 34, 30);
+      var glow = Math.floor(frame / 12) % 2;
+      ctx.fillStyle = glow ? PAL.O : PAL.Y; ctx.fillRect(216, 74, 22, 10);
+      txt('SLICE $7', 130, 50, PAL.Y, 'center');
+    } else if (ROOM === 'gym') {
+      ctx.fillStyle = '#2b2b3d'; ctx.fillRect(70, 108, 40, 10); ctx.fillRect(180, 108, 40, 10);
+      ctx.fillStyle = '#8a8a9e';
+      ctx.fillRect(66, 102, 6, 20); ctx.fillRect(108, 102, 6, 20);
+      ctx.fillRect(176, 102, 6, 20); ctx.fillRect(218, 102, 6, 20);
+      ctx.fillStyle = '#9ff3ff'; ctx.globalAlpha = 0.5; ctx.fillRect(238, 50, 40, 60); ctx.globalAlpha = 1;
+    } else if (ROOM === 'vinyl') {
+      for (var vc = 0; vc < 3; vc++) {
+        ctx.fillStyle = '#2b2038'; ctx.fillRect(60 + vc * 70, 96, 50, 22);
+        for (var vr = 0; vr < 6; vr++) {
+          ctx.fillStyle = [PAL.P, PAL.C, PAL.Y, PAL.U, PAL.O, '#3fae5a'][(vc * 2 + vr) % 6];
+          ctx.fillRect(63 + vc * 70 + vr * 8, 98, 6, 18);
+        }
+      }
+    } else if (ROOM === 'office') {
+      for (var dk = 0; dk < 3; dk++) {
+        ctx.fillStyle = '#2b3448'; ctx.fillRect(70 + dk * 70, 100, 44, 16);
+        ctx.fillStyle = PAL.C; ctx.fillRect(80 + dk * 70, 92, 20, 12);
+        ctx.fillStyle = PAL.K; ctx.fillRect(80 + dk * 70, 102, 20, 2);
+      }
+      txt('GRUB: WE DELIVER-ISH', 160, 40, '#8a9ab8', 'center');
+    } else if (ROOM === 'barber') {
+      ctx.fillStyle = '#8a8a9e'; ctx.fillRect(150, 112, 4, 14);
+      ctx.fillStyle = PAL.P; ctx.fillRect(140, 100, 24, 14);
+      ctx.fillStyle = '#9ff3ff'; ctx.globalAlpha = 0.55; ctx.fillRect(60, 46, 24, 56); ctx.globalAlpha = 1;
+      for (var bp = 0; bp < 6; bp++) {
+        ctx.fillStyle = bp % 2 ? PAL.P : PAL.W;
+        ctx.fillRect(230, 50 + bp * 6, 8, 6);
+      }
+    } else if (ROOM === 'mama') {
+      ctx.fillStyle = '#843f29'; ctx.fillRect(80, 104, 160, 18);
+      ctx.fillStyle = PAL.K; ctx.fillRect(110, 34, 100, 26);
+      txt('FULL PLATE $14', 160, 46, PAL.Y, 'center');
+      txt('SWEET TEA $4', 160, 56, PAL.C, 'center');
+    } else if (ROOM === 'market') {
+      for (var sh = 0; sh < 2; sh++) {
+        ctx.fillStyle = '#8f6f3a'; ctx.fillRect(70, 84 + sh * 22, 180, 4);
+        for (var it = 0; it < 8; it++) {
+          ctx.fillStyle = [PAL.Y, PAL.C, PAL.P, PAL.O][(sh * 3 + it) % 4];
+          ctx.fillRect(76 + it * 22, 74 + sh * 22, 10, 10);
+        }
+      }
+    }
+  }
+  function drawRoom() {
+    var rm = ROOMS[ROOM];
+    drawRoomShell(rm);
+    if (ROOM === 'apt') drawAptProps();
+    else if (ROOM === 'diner') drawDinerProps();
+    else if (ROOM === 'shop') drawShopProps();
+    else if (ROOM === 'club') drawClubProps();
+    else drawNewRoomProps();
+    // entities
+    var ents = [];
+    var ids = npcsIn(ROOM);
+    for (var n = 0; n < ids.length; n++) {
+      var st = npcState[ids[n]], def = NPCS[ids[n]];
+      ents.push({ y: st.y, draw: (function (st2, def2) {
+        return function () {
+          drawPerson(personArt(false, 0, st2.dance), pal4(def2.hair, def2.skin, def2.top, def2.legs),
+            st2.x, st2.y, false, def2.hairArt, def2.hair);
+        };
+      })(st, def) });
+    }
+    ents.push({ y: roomPos.y, draw: function () {
+      drawPerson(personArt(player.moving, player.anim, false), playerPal(), roomPos.x, roomPos.y, player.f < 0,
+        G.hair, hairColor());
+    } });
+    ents.sort(function (a, b) { return a.y - b.y; });
+    for (var e = 0; e < ents.length; e++) ents[e].draw();
+  }
+
+  // ---------- HUD & overlays ----------
+  function drawHud() {
+    ctx.fillStyle = 'rgba(5,0,15,0.55)';
+    ctx.fillRect(0, 0, W, 20);
+    txt('$' + G.cash, 6, 9, PAL.Y);
+    // energy + hygiene bars
+    txt('EN', 6, 18, '#9a8ac0');
+    ctx.fillStyle = '#2b1b3d'; ctx.fillRect(20, 13, 26, 4);
+    ctx.fillStyle = G.energy > 30 ? '#3fae5a' : PAL.P;
+    ctx.fillRect(20, 13, Math.round(26 * Math.max(0, G.energy) / 100), 4);
+    txt('HY', 52, 18, '#9a8ac0');
+    ctx.fillStyle = '#2b1b3d'; ctx.fillRect(66, 13, 26, 4);
+    ctx.fillStyle = G.hygiene > 35 ? '#3fbcd8' : PAL.O;
+    ctx.fillRect(66, 13, Math.round(26 * Math.max(0, G.hygiene) / 100), 4);
+    txt('REP ' + G.rep, 48, 9, PAL.P);
+    txt('COOL ' + coolStat(), 88, 9, PAL.C);
+    txt('FIT ' + G.fit, 132, 9, '#3fae5a');
+    if (G.mode === 'world') {
+      var DSHORT = { ocean: 'OCEAN', downtown: 'DOWNTOWN', palms: 'PALMS' };
+      txt(DSHORT[G.district], 166, 9, PAL.W);
+    }
+    if (G.steadyWith) txt('<3 ' + NPCS[G.steadyWith].name, 100, 18, '#ff7f9e');
+    if (G.smoothies > 0) txt('x' + G.smoothies + ' SMTH', 160, 18, '#ffb08a');
+    txt((isRainy(G.day) ? 'RAIN ' : '') + dayName(G.day) + ' D' + G.day + '  ' + clockStr(), W - 6, 9, isRainy(G.day) ? PAL.B : PAL.W, 'right');
+    txt(muted ? 'MUTED · P:PHONE' : 'P: PHONE', W - 6, 18, '#9a8ac0', 'right');
+    if (G.pendingDate) txt('DATE @ ' + VENUES[G.pendingDate.venue], W - 70, 18, PAL.Y, 'right');
+  }
+  function drawPrompt(it) {
+    if (!it) return;
+    var label = 'E: ' + it.label;
+    ctx.font = '8px monospace';
+    var wpx = ctx.measureText(label).width + 8;
+    ctx.fillStyle = 'rgba(5,0,15,0.7)';
+    ctx.fillRect(W / 2 - wpx / 2, 24, wpx, 12);
+    txt(label, W / 2, 33, PAL.C, 'center');
+  }
+  function drawDialog() {
+    if (!dlg) return;
+    ctx.fillStyle = 'rgba(8,1,22,0.92)';
+    ctx.fillRect(6, 138, W - 12, 38);
+    ctx.fillStyle = PAL.C; ctx.fillRect(6, 138, W - 12, 1);
+    txt(dlg.name, 12, 150, PAL.P, 'left', 'bold 8px monospace');
+    if (dlg.delta) {
+      txt((dlg.delta > 0 ? '+' : '') + dlg.delta + ' <3', W - 12, 150,
+        dlg.delta > 0 ? '#ff7f9e' : '#9a8ac0', 'right');
+    }
+    txt(dlg.lines[dlg.idx], 12, 162, PAL.W);
+    if (Math.floor(frame / 30) % 2 === 0) txt('E: ok', W - 12, 172, '#9a8ac0', 'right');
+  }
+  function drawMenu() {
+    if (!menu) return;
+    var mh = 30 + menu.items.length * 14;
+    var my = Math.round((H - mh) / 2);
+    ctx.fillStyle = 'rgba(8,1,22,0.94)';
+    ctx.fillRect(60, my, 200, mh);
+    ctx.fillStyle = PAL.P; ctx.fillRect(60, my, 200, 1);
+    txt(menu.title, W / 2, my + 12, PAL.Y, 'center', 'bold 8px monospace');
+    for (var i = 0; i < menu.items.length; i++) {
+      var it = menu.items[i], iy = my + 26 + i * 14;
+      if (i === menu.idx) {
+        ctx.fillStyle = 'rgba(41,255,227,0.12)'; ctx.fillRect(64, iy - 9, 192, 12);
+        txt('>', 70, iy, PAL.C);
+      }
+      txt(it.label, 80, iy, i === menu.idx ? PAL.W : '#b8a8d8');
+      txt(it.right || '', 252, iy, PAL.Y, 'right');
+    }
+    txt('E: select   ESC: close', W / 2, my + mh - 3, '#9a8ac0', 'center');
+  }
+  function drawToast() {
+    if (!toast) return;
+    ctx.font = '8px monospace';
+    var wpx = ctx.measureText(toast.t).width + 10;
+    ctx.fillStyle = 'rgba(8,1,22,0.85)';
+    ctx.fillRect(W / 2 - wpx / 2, 40, wpx, 13);
+    ctx.fillStyle = PAL.Y; ctx.fillRect(W / 2 - wpx / 2, 40, wpx, 1);
+    txt(toast.t, W / 2, 50, PAL.W, 'center');
+  }
+
+  // ---------- movement ----------
+  function moveActor(pos, isWorld) {
+    var dx = 0, dy = 0;
+    if (keys.ArrowLeft || keys.KeyA) dx -= 1;
+    if (keys.ArrowRight || keys.KeyD) dx += 1;
+    if (keys.ArrowUp || keys.KeyW) dy -= 1;
+    if (keys.ArrowDown || keys.KeyS) dy += 1;
+    if (player.tap) {
+      // tap targets are in the same coord space as pos (grid in world, px in rooms)
+      var tdx, tdy;
+      if (isWorld) {
+        tdx = isoX(player.tap.x, player.tap.y) - isoX(pos.x, pos.y);
+        tdy = isoY(player.tap.x, player.tap.y) - isoY(pos.x, pos.y);
+      } else {
+        tdx = player.tap.x - pos.x; tdy = player.tap.y - pos.y;
+      }
+      if (Math.abs(tdx) > 3) dx = tdx > 0 ? 1 : -1;
+      if (Math.abs(tdy) > 3) dy = tdy > 0 ? 1 : -1;
+      if (Math.abs(tdx) <= 3 && Math.abs(tdy) <= 3) player.tap = null;
+    }
+    var sp = G.energy < 15 ? 0.55 : 1;
+    if (dx !== 0 && dy !== 0) sp *= 0.72;
+    if (dx !== 0) player.f = dx;
+    player.moving = dx !== 0 || dy !== 0;
+    if (player.moving) player.anim++;
+    if (isWorld) {
+      // convert screen intent to grid deltas: c = x/32 + y/16, r = -x/32 + y/16
+      var vx = dx * 1.6 * sp, vy = dy * 1.2 * sp;
+      pos.x += vx / 32 + vy / 16;
+      pos.y += -vx / 32 + vy / 16;
+      pos.x = Math.max(0.6, Math.min(DIST().w - 0.6, pos.x));
+      pos.y = Math.max(R_WALK_MIN, Math.min(R_WALK_MAX, pos.y));
+    } else {
+      pos.x += dx * 1.4 * sp; pos.y += dy * 1.4 * sp;
+      pos.x = Math.max(20, Math.min(300, pos.x));
+      pos.y = Math.max(118, Math.min(166, pos.y));
+    }
+  }
+
+  // ---------- runner minigame (the arcade cabinet) ----------
+  var runner = (function () {
+    var HORIZON = 110, ROAD_TOP = 150, GROUND = 162;
+    var rState = 'ready', rFrame = 0, distance = 0, speed = 1.6, pickups = 0, score = 0, deadTimer = 0;
+    var rp = { x: 40, y: GROUND, vy: 0, w: 26, h: 12, grounded: true, jumps: 0 };
+    var obstacles = [], tapes = [], particles = [];
+    var spawnTimer = 90, tapeTimer = 160;
+    var CAR = [
+      '..........KKKKKKK.........',
+      '........KKBBBBBBBKK.......',
+      '.......KBBKBBBBBKBBK......',
+      '..KKKKKPPPPPPPPPPPPPKKKK..',
+      '.KPPPPPPPPPPPPPPPPPPPPPPY.',
+      'KRPPPPPPDDDDDDDDDDPPPPPPY.',
+      'KKDDDDDDDDDDDDDDDDDDDDDKK.',
+      '.KKTTKKKDDDDDDDDDDKKTTKK..',
+      '..KTTTTK..........KTTTTK..',
+      '..KTGGTK..........KTGGTK..',
+      '...KTTK............KTTK...',
+      '..........................'
+    ];
+    var CAR_PAL = { K: PAL.K, P: PAL.P, D: PAL.D, B: PAL.B, T: PAL.T, G: PAL.G, Y: PAL.Y, R: '#ff5050', W: PAL.W };
+    var TAPE = ['KKKKKKKKKK', 'KPPPPPPPPK', 'KPKWWWWKPK', 'KPKWKKWKPK', 'KPPPPPPPPK', 'KCKKKKKKCK', 'KKKKKKKKKK'];
+    var TAPE_PAL = { K: PAL.K, P: PAL.P, W: PAL.W, C: PAL.C };
+    var BARRIER = ['..KK........KK..', '.KWWKKKKKKKKPPK.', 'KWWPPWWPPWWPPPPK', 'KWPPWWPPWWPPWWPK', '.KKKKKKKKKKKKKK.', '...KK......KK...', '...KK......KK...', '...KK......KK...', '..KKKK....KKKK..'];
+    var BARRIER_PAL = { K: PAL.K, W: PAL.W, P: PAL.P };
+    var CRATES = ['....KKKKKKKK....', '....KUUUUUUK....', '....KUCCCCUK....', '....KUUUUUUK....', 'KKKKKKKKKKKKKKKK', 'KUUUUUUKKUUUUUUK', 'KUCCCCUKKUCCCCUK', 'KUUUUUUKKUUUUUUK', 'KUUUUUUKKUUUUUUK', 'KKKKKKKKKKKKKKKK', 'KUUUUUUKKUUUUUUK', 'KUCCCCUKKUCCCCUK', 'KUUUUUUKKUUUUUUK', 'KUUUUUUKKUUUUUUK', 'KKKKKKKKKKKKKKKK'];
+    var CRATES_PAL = { K: PAL.K, U: PAL.U, C: PAL.C };
+    var rStars = [], skyF = [], skyN = [], rPalms = [];
+    (function () {
+      var r = mulberry32(7);
+      for (var i = 0; i < 60; i++) rStars.push({ x: Math.floor(r() * W), y: Math.floor(r() * 80), tw: r() * 6.28 });
+      function mk(seed, minH, maxH, minW, maxW) {
+        var rr = mulberry32(seed), b = [], x = 0;
+        while (x < W + 40) {
+          var bw = minW + Math.floor(rr() * (maxW - minW));
+          var bh = minH + Math.floor(rr() * (maxH - minH));
+          var wins = [];
+          for (var wy = 4; wy < bh - 3; wy += 5) for (var wx = 2; wx < bw - 2; wx += 4) if (rr() < 0.35) wins.push([wx, wy]);
+          b.push({ x: x, w: bw, h: bh, wins: wins });
+          x += bw + 1 + Math.floor(rr() * 6);
+        }
+        return b;
+      }
+      skyF = mk(11, 14, 42, 10, 22); skyN = mk(23, 8, 26, 12, 26);
+      var rr2 = mulberry32(42);
+      for (var p2 = 0; p2 < 6; p2++) rPalms.push({ x: p2 * 70 + Math.floor(rr2() * 40), h: 22 + Math.floor(rr2() * 10) });
+    })();
+    function reset() {
+      rFrame = 0; distance = 0; speed = 1.6; pickups = 0; score = 0; deadTimer = 0;
+      rp.y = GROUND; rp.vy = 0; rp.grounded = true; rp.jumps = 0;
+      obstacles = []; tapes = []; particles = [];
+      spawnTimer = 90; tapeTimer = 160;
+    }
+    function jump() {
+      if (rp.grounded) { rp.vy = -5.2; rp.grounded = false; rp.jumps = 1; sfx.jump(); }
+      else if (rp.jumps === 1) { rp.vy = -4.6; rp.jumps = 2; sfx.jump(); }
+    }
+    function explode(x, y) {
+      var cols = [PAL.P, PAL.C, PAL.Y, PAL.W, PAL.O];
+      for (var i = 0; i < 40; i++) {
+        particles.push({
+          x: x + Math.random() * 20, y: y - Math.random() * 10,
+          vx: (Math.random() - 0.3) * 3, vy: -Math.random() * 3.5,
+          life: 30 + Math.random() * 30, c: cols[Math.floor(Math.random() * cols.length)]
+        });
+      }
+    }
+    function exit() {
+      G.mode = 'room';
+      if (score >= 300 && !G.flags.arcadeRep) {
+        G.flags.arcadeRep = true; G.rep += 3;
+        showToast('The club saw that score. +3 REP');
+      }
+      save();
+    }
+    function enter() { rState = 'ready'; reset(); G.mode = 'runner'; sfx.blip(); }
+    function update() {
+      rFrame++;
+      if (wasPressed(['Escape'])) { exit(); return; }
+      var act = actionPressed() || wasPressed(['ArrowUp']) || taps.length > 0;
+      taps.length = 0;
+      if (rState === 'ready') { if (act) { rState = 'play'; } return; }
+      if (rState === 'dead') {
+        deadTimer++;
+        for (var p = particles.length - 1; p >= 0; p--) {
+          var pt = particles[p];
+          pt.x += pt.vx; pt.y += pt.vy; pt.vy += 0.12; pt.life--;
+          if (pt.life <= 0) particles.splice(p, 1);
+        }
+        if (act && deadTimer > 30) { exit(); }
+        return;
+      }
+      if (act) jump();
+      distance += speed;
+      speed = Math.min(4.0, 1.6 + distance * 0.00028);
+      score = Math.floor(distance / 4) + pickups * 100;
+      if (!rp.grounded) {
+        rp.vy += 0.32; rp.y += rp.vy;
+        if (rp.y >= GROUND) { rp.y = GROUND; rp.vy = 0; rp.grounded = true; rp.jumps = 0; }
+      }
+      if (--spawnTimer <= 0) {
+        if (Math.random() < 0.35 && distance > 600) obstacles.push({ x: W + 10, w: 16, h: 15, art: CRATES, pal: CRATES_PAL });
+        else obstacles.push({ x: W + 10, w: 16, h: 9, art: BARRIER, pal: BARRIER_PAL });
+        spawnTimer = Math.floor((60 + Math.random() * 80) * (1.6 / speed)) + 24;
+      }
+      if (--tapeTimer <= 0) {
+        var n = 3 + Math.floor(Math.random() * 3), high = Math.random() < 0.45;
+        for (var ti = 0; ti < n; ti++) {
+          var arc = high ? Math.round(Math.sin((ti / (n - 1)) * Math.PI) * 10) : 0;
+          tapes.push({ x: W + 10 + ti * 14, y: GROUND - (high ? 34 : 16) - arc });
+        }
+        tapeTimer = 140 + Math.floor(Math.random() * 200);
+      }
+      for (var i = obstacles.length - 1; i >= 0; i--) {
+        var o = obstacles[i];
+        o.x -= speed;
+        if (o.x + o.w < -10) { obstacles.splice(i, 1); continue; }
+        var pl = rp.x + 4, pr = rp.x + rp.w - 4;
+        var pt2 = rp.y - rp.h + 3, pb = rp.y - 1;
+        var ol = o.x + 2, orr = o.x + o.w - 2, ot = GROUND - o.h + 1, ob = GROUND;
+        if (pr > ol && pl < orr && pb > ot && pt2 < ob) {
+          rState = 'dead'; deadTimer = 0;
+          explode(rp.x, rp.y - 6); sfx.crash();
+          if (score > G.hiRunner) {
+            G.hiRunner = score;
+            try { localStorage.setItem('miamiNightsHi', String(score)); } catch (e) {}
+          }
+          return;
+        }
+      }
+      for (var t = tapes.length - 1; t >= 0; t--) {
+        var tp = tapes[t];
+        tp.x -= speed;
+        if (tp.x < -12) { tapes.splice(t, 1); continue; }
+        if (rp.x + rp.w - 4 > tp.x && rp.x + 4 < tp.x + 10 &&
+            rp.y - 1 > tp.y && rp.y - rp.h + 2 < tp.y + 7) {
+          pickups++; sfx.pick(); tapes.splice(t, 1);
+        }
+      }
+      for (var q = particles.length - 1; q >= 0; q--) {
+        var pq = particles[q];
+        pq.x += pq.vx; pq.y += pq.vy; pq.vy += 0.05; pq.life--;
+        if (pq.life <= 0) particles.splice(q, 1);
+      }
+    }
+    function draw() {
+      var bands = ['#0d0221', '#150430', '#1d0640', '#2a0a52', '#3b0f63', '#521372', '#6d1a7c', '#8c2075'];
+      var bandH = Math.ceil(HORIZON / bands.length);
+      for (var i = 0; i < bands.length; i++) { ctx.fillStyle = bands[i]; ctx.fillRect(0, i * bandH, W, bandH); }
+      for (var s = 0; s < rStars.length; s++) {
+        var st = rStars[s], tw = Math.sin(rFrame * 0.05 + st.tw);
+        if (tw > -0.6) { ctx.fillStyle = tw > 0.7 ? '#ffffff' : '#7b6ba8'; ctx.fillRect(st.x, st.y, 1, 1); }
+      }
+      var cx = 240, cy = HORIZON, r = 38;
+      for (var y = -r; y < 0; y++) {
+        var sy = cy + y;
+        if (sy < 0) continue;
+        var slot = -y;
+        if (slot < 26 && (sy % Math.max(2, Math.floor(slot / 3) + 2)) === 0) continue;
+        var half = Math.floor(Math.sqrt(r * r - y * y));
+        var f = (-y) / r;
+        ctx.fillStyle = f > 0.66 ? '#ffd319' : (f > 0.33 ? '#ff8c1a' : '#ff2975');
+        ctx.fillRect(cx - half, sy, half * 2, 1);
+      }
+      var off1 = Math.floor(distance * 0.08) % (W + 40), off2 = Math.floor(distance * 0.18) % (W + 40);
+      var k, b, wv;
+      for (k = -1; k <= 0; k++) for (var i1 = 0; i1 < skyF.length; i1++) {
+        b = skyF[i1];
+        var bx = b.x - off1 + k * (W + 40);
+        if (bx > W || bx + b.w < 0) continue;
+        ctx.fillStyle = '#3b1157'; ctx.fillRect(Math.round(bx), HORIZON - b.h, b.w, b.h);
+        ctx.fillStyle = '#ffd319';
+        for (wv = 0; wv < b.wins.length; wv++) { if ((wv + i1) % 3 === 0) continue; ctx.fillRect(Math.round(bx) + b.wins[wv][0], HORIZON - b.h + b.wins[wv][1], 1, 2); }
+      }
+      for (k = -1; k <= 0; k++) for (var i2 = 0; i2 < skyN.length; i2++) {
+        b = skyN[i2];
+        var bx2 = b.x - off2 + k * (W + 40);
+        if (bx2 > W || bx2 + b.w < 0) continue;
+        ctx.fillStyle = '#22093f'; ctx.fillRect(Math.round(bx2), HORIZON - b.h, b.w, b.h);
+        ctx.fillStyle = '#29ffe3';
+        for (wv = 0; wv < b.wins.length; wv++) { if ((wv + i2) % 4 !== 0) continue; ctx.fillRect(Math.round(bx2) + b.wins[wv][0], HORIZON - b.h + b.wins[wv][1], 1, 2); }
+      }
+      ctx.fillStyle = '#160736'; ctx.fillRect(0, HORIZON, W, ROAD_TOP - HORIZON);
+      for (var y2 = HORIZON + 2; y2 < ROAD_TOP; y2 += 3) {
+        var wob = Math.sin(y2 * 1.7 + rFrame * 0.06) * (y2 - HORIZON) * 0.35;
+        var wdt = 10 + (y2 - HORIZON) * 1.1;
+        ctx.fillStyle = (y2 % 6 < 3) ? '#ff2975' : '#ff8c1a';
+        ctx.fillRect(Math.round(240 - wdt / 2 + wob), y2, Math.round(wdt), 1);
+      }
+      ctx.fillStyle = PAL.C; ctx.fillRect(0, HORIZON, W, 1);
+      var offp = Math.floor(distance * 0.45) % 420;
+      for (k = -1; k <= 0; k++) for (var pi = 0; pi < rPalms.length; pi++) {
+        var pm = rPalms[pi], px = pm.x - offp + k * 420;
+        if (px < -20 || px > W + 10) continue;
+        ctx.fillStyle = PAL.S;
+        for (var j = 0; j < pm.h; j++) { var lean = Math.round((j / pm.h) * (j / pm.h) * 4); ctx.fillRect(Math.round(px) + lean, ROAD_TOP - j, 2, 1); }
+        var tx = Math.round(px) + 4, ty = ROAD_TOP - pm.h;
+        var fronds = [[-1, 0], [1, 0], [-1, -1], [1, -1], [0, -1]];
+        for (var f2 = 0; f2 < fronds.length; f2++) for (var s2 = 1; s2 <= 7; s2++) {
+          var fy = ty + fronds[f2][1] * Math.floor(s2 / 2) + Math.floor(s2 * s2 / 14);
+          ctx.fillRect(tx + fronds[f2][0] * s2, fy, 2, 1);
+        }
+      }
+      ctx.fillStyle = '#12042a'; ctx.fillRect(0, ROAD_TOP, W, H - ROAD_TOP);
+      ctx.fillStyle = PAL.P; ctx.fillRect(0, ROAD_TOP, W, 1);
+      ctx.fillStyle = '#5c1247'; ctx.fillRect(0, ROAD_TOP + 1, W, 1);
+      var dashOff = Math.floor(distance) % 24;
+      ctx.fillStyle = PAL.C;
+      for (var x3 = -dashOff; x3 < W; x3 += 24) ctx.fillRect(x3, 168, 12, 1);
+      ctx.fillStyle = '#2a0a52';
+      for (var gy = ROAD_TOP + 6; gy < H; gy += 7) ctx.fillRect(0, gy, W, 1);
+      var i3;
+      for (i3 = 0; i3 < obstacles.length; i3++) drawSprite(obstacles[i3].art, obstacles[i3].pal, obstacles[i3].x, GROUND - obstacles[i3].art.length, false);
+      for (i3 = 0; i3 < tapes.length; i3++) {
+        var hov = Math.round(Math.sin(rFrame * 0.12 + tapes[i3].x * 0.3));
+        drawSprite(TAPE, TAPE_PAL, tapes[i3].x, tapes[i3].y + hov, false);
+      }
+      if (rState !== 'dead') {
+        var bob = (rp.grounded && rState === 'play') ? (Math.floor(rFrame / 6) % 2) : 0;
+        drawSprite(CAR, CAR_PAL, rp.x, rp.y - 12 + bob, false);
+        if (rState === 'play') {
+          var by = Math.round(rp.y - 7 + bob);
+          ctx.fillStyle = 'rgba(255, 240, 150, 0.55)'; ctx.fillRect(rp.x + 26, by, 7, 2);
+          ctx.fillStyle = 'rgba(255, 240, 150, 0.22)'; ctx.fillRect(rp.x + 33, by, 8, 2);
+        }
+      }
+      for (i3 = 0; i3 < particles.length; i3++) {
+        ctx.fillStyle = particles[i3].c;
+        ctx.fillRect(Math.round(particles[i3].x), Math.round(particles[i3].y), 1, 1);
+      }
+      // arcade frame
+      ctx.fillStyle = PAL.K; ctx.fillRect(0, 0, W, 3); ctx.fillRect(0, H - 3, W, 3);
+      ctx.fillRect(0, 0, 3, H); ctx.fillRect(W - 3, 0, 3, H);
+      if (rState === 'ready') {
+        ctx.fillStyle = 'rgba(13,2,33,0.6)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 22px monospace';
+        ctx.fillStyle = PAL.C; ctx.fillText('NEON DRIVE', W / 2 + 2, 62);
+        ctx.fillStyle = PAL.P; ctx.fillText('NEON DRIVE', W / 2, 60);
+        txt('THE FLAMINGO ARCADE CLASSIC', W / 2, 76, PAL.Y, 'center');
+        if (Math.floor(rFrame / 30) % 2 === 0) txt('E / SPACE: DRIVE      ESC: WALK AWAY', W / 2, 100, PAL.W, 'center');
+        if (G.hiRunner > 0) txt('HI SCORE ' + G.hiRunner, W / 2, 118, PAL.C, 'center');
+      } else {
+        txt('SCORE ' + score, 8, 14, PAL.W);
+        txt('HI ' + Math.max(G.hiRunner, score), 8, 24, PAL.C);
+      }
+      if (rState === 'dead') {
+        ctx.fillStyle = 'rgba(13, 2, 33, 0.55)'; ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = 'center'; ctx.font = 'bold 16px monospace';
+        ctx.fillStyle = PAL.Y; ctx.fillText('W R E C K E D', W / 2 + 1, 71);
+        ctx.fillStyle = PAL.P; ctx.fillText('W R E C K E D', W / 2, 70);
+        txt('SCORE ' + score, W / 2, 90, PAL.W, 'center');
+        txt('HI SCORE ' + G.hiRunner, W / 2, 102, PAL.C, 'center');
+        if (deadTimer > 30 && Math.floor(rFrame / 30) % 2 === 0) txt('E: BACK TO THE CLUB', W / 2, 124, PAL.W, 'center');
+      }
+    }
+    return { enter: enter, update: update, draw: draw };
+  })();
+
+  // ---------- title ----------
+  function titleItems() {
+    var items = [];
+    if (hasSave) items.push('CONTINUE');
+    items.push('NEW GAME');
+    return items;
+  }
+  function updateTitle() {
+    var items = titleItems();
+    if (wasPressed(['ArrowUp', 'KeyW'])) { titleIdx = (titleIdx + items.length - 1) % items.length; sfx.blip(); }
+    if (wasPressed(['ArrowDown', 'KeyS'])) { titleIdx = (titleIdx + 1) % items.length; sfx.blip(); }
+    var pick = -1;
+    if (actionPressed()) pick = titleIdx;
+    for (var t = 0; t < taps.length; t++) {
+      for (var i = 0; i < items.length; i++) {
+        if (Math.abs(taps[t].y - (118 + i * 16)) < 8) pick = i;
+      }
+    }
+    taps.length = 0;
+    if (pick >= 0) {
+      var choice = items[pick];
+      if (choice === 'CONTINUE') { loadSave(); G.mode = 'world'; sfx.ding(); }
+      else {
+        G.day = 1; G.minF = 9 * 60; G.cash = 40; G.energy = 100; G.hygiene = 100; G.rep = 0;
+        G.outfit = 'tee'; G.outfits = ['tee']; G.smoothies = 0; G.rel = {}; G.steadyWith = null; G.flags = {};
+        G.rumors = []; G.feed = []; G.pendingDate = null; G.decor = [];
+        G.district = 'ocean'; G.fit = 0; G.tapes = 0;
+        G.npcLove = { 'bianca|rico': { v: 30, dating: false }, 'kai|sofia': { v: 20, dating: false }, 'dj|luna': { v: 25, dating: false } };
+        hang = null;
+        player.x = 6; player.y = 3.7;
+        av = { row: 0, look: 1, skin: 0, col: 0 };
+        G.mode = 'avatar'; sfx.ding();
+      }
+    }
+  }
+
+  // ---------- avatar creator ----------
+  var av = { row: 0, look: 1, skin: 0, col: 0 };
+  var AV_LOOKS = ['buzz', 'spikes', 'waves'];
+  var AV_ROWS = ['LOOK', 'SKIN', 'HAIR', 'START'];
+  function updateAvatar() {
+    G.skin = SKINS[av.skin]; G.hairCol = HAIRCOLS[av.col]; G.hair = AV_LOOKS[av.look];
+    if (wasPressed(['ArrowUp', 'KeyW'])) { av.row = (av.row + 3) % 4; sfx.blip(); }
+    if (wasPressed(['ArrowDown', 'KeyS'])) { av.row = (av.row + 1) % 4; sfx.blip(); }
+    var d = 0;
+    if (wasPressed(['ArrowLeft', 'KeyA'])) d = -1;
+    if (wasPressed(['ArrowRight', 'KeyD'])) d = 1;
+    if (d !== 0) {
+      if (av.row === 0) av.look = (av.look + d + 3) % 3;
+      if (av.row === 1) av.skin = (av.skin + d + SKINS.length) % SKINS.length;
+      if (av.row === 2) av.col = (av.col + d + HAIRCOLS.length) % HAIRCOLS.length;
+      sfx.blip();
+    }
+    var go = false;
+    if (actionPressed()) { if (av.row === 3) go = true; else { av.row++; sfx.blip(); } }
+    for (var t = 0; t < taps.length; t++) {
+      for (var i = 0; i < 4; i++) {
+        if (Math.abs(taps[t].y - (70 + i * 22)) < 10) {
+          if (av.row === i && i < 3) {
+            if (i === 0) av.look = (av.look + 1) % 3;
+            if (i === 1) av.skin = (av.skin + 1) % SKINS.length;
+            if (i === 2) av.col = (av.col + 1) % HAIRCOLS.length;
+          } else if (i === 3 && av.row === 3) go = true;
+          av.row = i; sfx.blip();
+        }
+      }
+      if (av.row === 3 && taps[t].y > 140) go = true;
+    }
+    taps.length = 0;
+    if (go) {
+      G.mode = 'world'; sfx.ding();
+      showToast('Welcome to the strip. It\'s all yours.');
+      save();
+    }
+  }
+  function drawAvatar() {
+    drawBackdrop('dusk', 200);
+    ctx.fillStyle = 'rgba(8,1,22,0.72)'; ctx.fillRect(0, 0, W, H);
+    txt('WHO ARE YOU TONIGHT?', W / 2, 26, PAL.P, 'center', 'bold 12px monospace');
+    var labels = [
+      'LOOK   < ' + G.hair.toUpperCase() + ' >',
+      'SKIN   < ' + (av.skin + 1) + '/' + SKINS.length + ' >',
+      'HAIR   < ' + (av.col + 1) + '/' + HAIRCOLS.length + ' >',
+      'HIT THE STRIP'
+    ];
+    for (var i = 0; i < 4; i++) {
+      var sel = av.row === i;
+      txt((sel ? '> ' : '  ') + labels[i], 60, 72 + i * 22, sel ? PAL.W : '#b89ad0', 'left', sel ? 'bold 9px monospace' : '8px monospace');
+    }
+    // big preview
+    ctx.save();
+    ctx.translate(226, 60);
+    ctx.scale(4, 4);
+    drawSprite(HUM_IDLE, playerPal(), 0, 0, false);
+    drawSprite(HAIRS[G.hair], { H: hairColor(), K: PAL.K }, 0, 0, false);
+    ctx.restore();
+    txt('E: next   ARROWS: change', W / 2, 170, '#9a8ac0', 'center');
+  }
+  function drawTitle() {
+    drawBackdrop('dusk', 200, true);
+    drawGroundBands(PHASES.dusk, 60, 130);
+    drawPalmW(40, 158, 30, 'dusk'); drawPalmW(270, 170, 26, 'dusk');
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 24px monospace';
+    ctx.fillStyle = PAL.C; ctx.fillText('MIAMI NIGHTS', W / 2 + 2, 56);
+    ctx.fillStyle = PAL.P; ctx.fillText('MIAMI NIGHTS', W / 2, 54);
+    txt('A  P O C K E T  S A N D B O X', W / 2, 70, PAL.Y, 'center');
+    txt('one strip · your rules', W / 2, 84, '#e8c9e0', 'center');
+    var items = titleItems();
+    for (var i = 0; i < items.length; i++) {
+      var sel = i === titleIdx;
+      txt((sel ? '> ' : '  ') + items[i] + (sel ? ' <' : ''), W / 2, 120 + i * 16, sel ? PAL.W : '#b89ad0', 'center', 'bold 10px monospace');
+    }
+  }
+
+  // ---------- master update ----------
+  function consumeWorldTaps(interact) {
+    for (var t = 0; t < taps.length; t++) {
+      var tp = taps[t];
+      if (dlg) { advanceDialog(); continue; }
+      if (menu) { menuTap(tp); continue; }
+      if (tp.y < 22 && tp.x > W - 80) { openPhone(); continue; }
+      if (interact && tp.y < 60) { /* prompt zone tap -> interact */ interact.fn(); continue; }
+      if (G.mode === 'world') {
+        var c = cam(), wx = tp.x + c.x, wy = tp.y + c.y;
+        var gc = wx / 32 + wy / 16, gr = -wx / 32 + wy / 16;
+        player.tap = {
+          x: Math.max(0.6, Math.min(DIST().w - 0.6, gc)),
+          y: Math.max(R_WALK_MIN, Math.min(R_WALK_MAX, gr))
+        };
+      } else {
+        player.tap = { x: tp.x, y: Math.max(118, Math.min(166, tp.y)) };
+      }
+    }
+    taps.length = 0;
+  }
+  function menuTap(tp) {
+    var mh = 30 + menu.items.length * 14, my = Math.round((H - mh) / 2);
+    for (var i = 0; i < menu.items.length; i++) {
+      if (Math.abs(tp.y - (my + 22 + i * 14)) < 7) {
+        if (menu.idx === i) menu.items[i].fn(); else { menu.idx = i; sfx.blip(); }
+        return;
+      }
+    }
+    menu = null;
+  }
+  function advanceDialog() {
+    dlg.idx++;
+    if (dlg.idx >= dlg.lines.length) dlg = null;
+    else sfx.blip();
+  }
+  function updateOverlays() {
+    if (phone) { updatePhone(); return true; }
+    if (dlg) {
+      if (actionPressed()) advanceDialog();
+      return true;
+    }
+    if (menu) {
+      if (wasPressed(['ArrowUp', 'KeyW'])) { menu.idx = (menu.idx + menu.items.length - 1) % menu.items.length; sfx.blip(); }
+      if (wasPressed(['ArrowDown', 'KeyS'])) { menu.idx = (menu.idx + 1) % menu.items.length; sfx.blip(); }
+      if (actionPressed()) menu.items[menu.idx].fn();
+      if (wasPressed(['Escape'])) menu = null;
+      return true;
+    }
+    return false;
+  }
+
+  function update() {
+    frame++;
+    if (toast && --toast.life <= 0) toast = null;
+    scheduleMusic();
+    var ph = phase();
+    if (G.mode === 'title') { setMusic('synth'); updateTitle(); pressed.length = 0; return; }
+    if (G.mode === 'avatar') { setMusic('synth'); updateAvatar(); pressed.length = 0; return; }
+    if (G.mode === 'runner') { setMusic('synth'); runner.update(); pressed.length = 0; return; }
+    if (G.mode === 'serve') { setMusic('chill'); updateServe(); pressed.length = 0; return; }
+    if (G.mode === 'dance') { setMusic('club'); updateDance(); pressed.length = 0; return; }
+    if (G.mode === 'date') {
+      setMusic(dateS && dateS.venue === 'club' ? 'club' : 'chill');
+      updateDate(); pressed.length = 0; return;
+    }
+    if (G.mode === 'volley') { setMusic('chill'); updateVolley(); pressed.length = 0; return; }
+    setMusic(ROOM === 'club' ? 'club' : (ph === 'day' ? 'chill' : 'synth'));
+    if (sleepT >= 0) { updateSleep(); pressed.length = 0; taps.length = 0; return; }
+    spreadRumors();
+    // stood somebody up?
+    if (G.pendingDate && nowMin() > G.pendingDate.until) {
+      var stood = G.pendingDate.npc;
+      bumpRel(stood, -6);
+      G.pendingDate = null;
+      showToast(NPCS[stood].name + ' waited... and left. Ouch.');
+      sfx.err(); save();
+    }
+    if (!dlg && !menu && !phone && wasPressed(['KeyP'])) { openPhone(); pressed.length = 0; taps.length = 0; return; }
+    var overlayActive = updateOverlays();
+    if (!overlayActive) updateNPCs();
+    var interact = G.mode === 'world' ? worldInteract() : roomInteract();
+    if (!overlayActive) {
+      // clock only ticks while you're free-roaming; the beach life gets on you
+      G.minF += 1 / 60;
+      G.hygiene = Math.max(0, G.hygiene - 1 / 2400);
+      if (G.minF >= 1440) {
+        G.minF -= 1440; G.day++;
+        onNewDay();
+      }
+      if (G.mode === 'world') moveActor(player, true);
+      else moveActor(roomPos, false);
+      if (interact && actionPressed()) { player.tap = null; interact.fn(); }
+      if (wasPressed(['Escape']) && G.mode === 'room') {
+        // walk out quickly from anywhere in the room
+        if (roomPos.y > 150) exitRoom();
+      }
+      consumeWorldTaps(interact);
+      // tap near an interactable triggers it when close
+      if (player.tap && interact) {
+        var pos = G.mode === 'world' ? player : roomPos;
+        if (Math.abs(player.tap.x - pos.x) < 8 && Math.abs(player.tap.y - pos.y) < 8) {
+          player.tap = null;
+        }
+      }
+    } else {
+      taps.length = 0; player.moving = false;
+      consumeWorldTaps(null);
+    }
+    if (++saveTick > 1800) { saveTick = 0; save(); }
+    pressed.length = 0;
+  }
+
+  function draw() {
+    if (G.mode === 'title') { drawTitle(); return; }
+    if (G.mode === 'avatar') { drawAvatar(); return; }
+    if (G.mode === 'runner') { runner.draw(); return; }
+    if (G.mode === 'serve') { drawServe(); drawHud(); return; }
+    if (G.mode === 'dance') { drawDance(); drawHud(); return; }
+    if (G.mode === 'date') { drawDate(); drawHud(); return; }
+    if (G.mode === 'volley') { drawVolley(); drawHud(); return; }
+    var base = G.mode === 'world' ? drawWorld : drawRoom;
+    if (sleepT >= 0) { drawSleep(base); drawHud(); return; }
+    base();
+    drawHud();
+    if (!dlg && !menu && !phone) drawPrompt(G.mode === 'world' ? worldInteract() : roomInteract());
+    drawDialog();
+    drawMenu();
+    drawToast();
+    drawPhone();
+  }
+
+  // ---------- main loop ----------
+  var lastT = null, acc = 0, STEP = 1000 / 60;
+  function loop(t) {
+    if (lastT === null) lastT = t;
+    var dt = Math.min(100, t - lastT);
+    lastT = t;
+    acc += dt;
+    while (acc >= STEP) { update(); acc -= STEP; }
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // debug/test hook
+  window.__mn = {
+    G: G,
+    player: player,
+    warp: function (x, y) { player.x = x; if (y) player.y = y; },
+    warpRoom: function (x, y) { roomPos.x = x; roomPos.y = y; },
+    setTime: function (h) { G.minF = h * 60; },
+    mode: function () { return G.mode; },
+    room: function () { return ROOM; },
+    npc: function (id) { return npcState[id]; },
+    phone: function () { return phone; },
+    date: function () { return dateS; },
+    volley: function () { return volley; },
+    goDistrict: function (id) { G.district = id; },
+    openPhone: openPhone
+  };
+})();
+</script>
+</body>
+</html>
